@@ -12,3 +12,8 @@ test('formats a test message', () => {
 test('rejects missing player', () => {
   assert.throws(() => antiCheatMessage({ check: 'Reach' }));
 });
+const { handbookStrikes } = require('../src/antiCheatLog');
+test('handbook strike ranges', () => {
+  assert.deepEqual(handbookStrikes('Possible X-ray'), { label: 'X-ray', min: 8, max: 11, suggested: 8 });
+  for (const c of ['Reach', 'Fly', 'Speed', 'Cheat client/mod']) assert.equal(handbookStrikes(c).max, 12);
+});

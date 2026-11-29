@@ -12,4 +12,12 @@ function antiCheatMessage(body) {
   if (!check) throw new Error('check required');
   return `🚨 **Anti-cheat: ${check}** — **${player}** ${detail}`;
 }
-module.exports = { ANTICHEAT_CHANNEL_ID, antiCheatMessage };
+
+// Player Handbook, "Example strike values": X-ray +8–11, Hacked client +8–12 (reach, fly/speed,
+// movement and packet cheats, KillAura, cheat clients). Starting points staff adjust, not automatic.
+function handbookStrikes(check) {
+  if (/x-?ray/i.test(String(check || ''))) return { label: 'X-ray', min: 8, max: 11, suggested: 8 };
+  return { label: 'Hacked client', min: 8, max: 12, suggested: 8 };
+}
+
+module.exports = { ANTICHEAT_CHANNEL_ID, antiCheatMessage, handbookStrikes };

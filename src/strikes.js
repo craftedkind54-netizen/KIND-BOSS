@@ -18,6 +18,7 @@ const {
   ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags,
   StringSelectMenuBuilder, ChannelType, PermissionFlagsBits
 } = require('discord.js');
+const { ANTICHEAT_CHANNEL_ID, antiCheatMessage } = require('./antiCheatLog');
 
 // This is a standalone strike module/bot entry point. If your existing index.js already
 // creates a Discord Client, merge the marked STRIKE SYSTEM sections into that file and
@@ -395,6 +396,17 @@ app.post('/api/v1/active-goal/sample',async(req,res)=>{
     await refreshActiveGoalProgress(true);
     res.json({ok:true,progress:{day:progress.day,secondsToday:progress.secondsToday,streak:progress.streak,dayQualified:progress.dayQualified}});
   }catch(error){res.status(400).json({error:error.message});}
+});
+// KindCore anti-cheat reports (and /anticheat test) go to the private #anticheat-logs channel.
+app.post('/api/v1/anticheat/report',async(req,res)=>{
+  let content;
+  try{content=antiCheatMessage(req.body);}catch(e){return res.status(400).json({error:e.message});}
+  try{
+    const channel=await client.channels.fetch(ANTICHEAT_CHANNEL_ID).catch(()=>null);
+    if(!channel?.isTextBased())return res.status(503).json({error:'Anti-cheat channel unavailable'});
+    await channel.send({content,allowedMentions:{parse:[]}});
+    res.json({ok:true});
+  }catch(e){console.error('Anti-cheat report failed:',e.message);res.status(502).json({error:'Discord send failed'});}
 });
 app.post('/api/v1/minecraft/status',(req,res)=>{
   if(req.body?.status==='offline')activePlayerGoal.markOffline();

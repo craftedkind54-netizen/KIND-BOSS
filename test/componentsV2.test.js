@@ -70,6 +70,14 @@ test('mentions that were inside an embed do not start pinging people', () => {
   assert.deepEqual(clientDefault.allowedMentions.users, [], 'client-wide parse: [] still applies');
 });
 
+test('componentsV2: false keeps a message as a classic embed (support form queue posts)', () => {
+  const embed = new EmbedBuilder().setTitle('📝 Complaint').setFooter({ text: 'sf|type=complaint|user=1|target=any' });
+  const out = v2.convertOptions({ embeds: [embed], components: [row('sf:open')], componentsV2: false });
+  assert.equal(out.embeds[0], embed);
+  assert.ok(!('componentsV2' in out));
+  assert.ok(!isV2(out.flags));
+});
+
 test('ephemeral flag is kept alongside the V2 flag', () => {
   const out = v2.convertOptions({ embeds: [new EmbedBuilder().setTitle('Help')], flags: MessageFlags.Ephemeral });
   assert.ok(isV2(out.flags));

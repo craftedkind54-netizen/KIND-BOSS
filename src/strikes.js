@@ -14,11 +14,13 @@ const { buildActiveGoalPanel, buildActiveGoalComponents, buildGoalControlsCompon
 const { strikeStaffRoleIds, canManageStrikes } = require('./strikeStaffAccess');
 const { formatApprovedStrikeNotice } = require('./strikeNotice');
 const { createTeamSync } = require('./teamSync');
+const { isOwnerLevel, findCoOwnerRole } = require('./ownerAccess');
 const {
   Client, GatewayIntentBits, Events, EmbedBuilder, ActionRowBuilder, ButtonBuilder,
   ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags,
   StringSelectMenuBuilder, ChannelType, PermissionFlagsBits
 } = require('discord.js');
+const { ANTICHEAT_CHANNEL_ID, antiCheatMessage, handbookStrikes } = require('./antiCheatLog');
 
 // This is a standalone strike module/bot entry point. If your existing index.js already
 // creates a Discord Client, merge the marked STRIKE SYSTEM sections into that file and
@@ -45,6 +47,7 @@ const STRIKE_PLAYER_NOTICE_CHANNEL_ID = process.env.STRIKE_PLAYER_NOTICE_CHANNEL
 const STRIKE_MANAGEMENT_CHANNEL_ID = process.env.STRIKE_MANAGEMENT_CHANNEL_ID || '1555840868693442640';
 let strikeApprovalChannelId = process.env.STRIKE_APPROVAL_CHANNEL_ID || '';
 const OWNER_ROLE_ID = process.env.OWNER_ROLE_ID || '1555827222688829441';
+const CO_OWNER_ROLE_ID = process.env.CO_OWNER_ROLE_ID || '';
 const MINECRAFT_FEED_CHANNEL_ID = process.env.MINECRAFT_FEED_CHANNEL_ID || '1555986926052315208';
 const STAFF_AUDIT_CHANNEL_ID = process.env.STAFF_AUDIT_CHANNEL_ID || '1561291135819714630';
 const ACTIVE_GOAL_PROGRESS_CHANNEL_ID = process.env.ACTIVE_GOAL_PROGRESS_CHANNEL_ID || '1561320960135659520';
@@ -409,6 +412,82 @@ app.post('/api/v1/active-goal/sample',async(req,res)=>{
     res.json({ok:true,progress:{day:progress.day,secondsToday:progress.secondsToday,streak:progress.streak,dayQualified:progress.dayQualified}});
   }catch(error){res.status(400).json({error:error.message});}
 });
+// KindCore anti-cheat reports (and /anticheat test) go to the private #anticheat-logs channel.
+// Real reports get Kick and Strike buttons. Kick is queued for KindCore; Strike opens a proposal
+// (Player Handbook ranges) that goes through the normal owner approval.
+db.exec(`CREATE TABLE IF NOT EXISTS anticheat_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, player_uuid TEXT, username TEXT NOT NULL, check_name TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS anticheat_kicks (id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER, player_uuid TEXT, username TEXT NOT NULL, reason TEXT NOT NULL, staff TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', last_error TEXT, created_at TEXT NOT NULL, completed_at TEXT);`);
+const validUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
+function antiCheatRows(reportId){return [new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`anticheat:kick:${reportId}`).setLabel('Kick').setStyle(ButtonStyle.Secondary),
+  new ButtonBuilder().setCustomId(`anticheat:strike:${reportId}`).setLabel('Strike').setStyle(ButtonStyle.Danger))];}
+app.post('/api/v1/anticheat/report',async(req,res)=>{
+  let content;
+  try{content=antiCheatMessage(req.body);}catch(e){return res.status(400).json({error:e.message});}
+  try{
+    const channel=await client.channels.fetch(ANTICHEAT_CHANNEL_ID).catch(()=>null);
+    if(!channel?.isTextBased())return res.status(503).json({error:'Anti-cheat channel unavailable'});
+    let components=[];
+    if(req.body?.kind!=='test'){
+      const uuid=validUuid(req.body?.uuid)?String(req.body.uuid).toLowerCase():null;
+      const id=db.prepare(`INSERT INTO anticheat_reports(player_uuid,username,check_name,detail,created_at) VALUES(?,?,?,?,?)`)
+        .run(uuid,String(req.body.player).slice(0,32),String(req.body.check).slice(0,64),String(req.body.detail||'').slice(0,1500),new Date().toISOString()).lastInsertRowid;
+      components=antiCheatRows(id);
+      const hb=handbookStrikes(req.body.check);
+      content+=`\n-# Handbook: ${hb.label} = ${hb.min}–${hb.max} strikes. Check the proof before striking.`;
+    }
+    await channel.send({content,components,allowedMentions:{parse:[]}});
+    res.json({ok:true});
+  }catch(e){console.error('Anti-cheat report failed:',e.message);res.status(502).json({error:'Discord send failed'});}
+});
+app.get('/api/v1/anticheat/kicks',(req,res)=>{
+  res.json({kicks:db.prepare(`SELECT id,player_uuid AS uuid,username,reason FROM anticheat_kicks WHERE status='queued' ORDER BY id LIMIT 20`).all()});
+});
+app.post('/api/v1/anticheat/kicks/ack',(req,res)=>{
+  const id=Number(req.body?.id),success=req.body?.success;
+  if(!Number.isSafeInteger(id)||id<1||typeof success!=='boolean')return res.status(400).json({error:'id and success are required'});
+  const error=String(req.body?.error||'').slice(0,300);
+  const changed=db.prepare(`UPDATE anticheat_kicks SET status=?,last_error=?,completed_at=? WHERE id=? AND status='queued'`)
+    .run(success?'completed':'failed',success?null:error,new Date().toISOString(),id).changes;
+  if(!changed)return res.status(404).json({error:'Queued kick not found'});
+  res.json({ok:true});
+});
+client.on('interactionCreate',async i=>{
+  if((!i.isButton()&&!i.isModalSubmit())||typeof i.customId!=='string'||!i.customId.startsWith('anticheat:'))return;
+  try{
+    if(!allowed(i))return i.reply({content:'Only staff can act on anti-cheat reports.',flags:MessageFlags.Ephemeral});
+    const [,action,rawId]=i.customId.split(':');
+    const report=db.prepare(`SELECT * FROM anticheat_reports WHERE id=?`).get(Number(rawId));
+    if(!report)return i.reply({content:'That report is no longer stored.',flags:MessageFlags.Ephemeral});
+    const hb=handbookStrikes(report.check_name);
+    if(i.isButton()&&action==='kick'){
+      db.prepare(`INSERT INTO anticheat_kicks(report_id,player_uuid,username,reason,staff,created_at) VALUES(?,?,?,?,?,?)`)
+        .run(report.id,report.player_uuid,report.username,`Kicked by staff: anti-cheat ${report.check_name}`,`${i.user.tag} (${i.user.id})`,new Date().toISOString());
+      await i.message.reply({content:`👢 Kick for **${report.username}** queued by <@${i.user.id}>. KindCore kicks them within a few seconds if they are online.`,allowedMentions:{parse:[]}});
+      return i.reply({content:'Kick queued.',flags:MessageFlags.Ephemeral});
+    }
+    if(i.isButton()&&action==='strike'){
+      if(!report.player_uuid)return i.reply({content:'This report has no player UUID, so use Strike Management for this one.',flags:MessageFlags.Ephemeral});
+      const modal=new ModalBuilder().setCustomId(`anticheat:strikesubmit:${report.id}`).setTitle(`Strike ${report.username}`.slice(0,45));
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('amount').setLabel(`Strikes (handbook ${hb.label}: ${hb.min}-${hb.max})`.slice(0,45)).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(2).setValue(String(hb.suggested))),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reason').setLabel('Reason and proof').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
+          .setValue(`${hb.label} (${report.check_name}) flagged by anti-cheat: ${report.detail||''}`.slice(0,1000))));
+      return i.showModal(modal);
+    }
+    if(i.isModalSubmit()&&action==='strikesubmit'){
+      const amount=Number(i.fields.getTextInputValue('amount'));
+      const reason=i.fields.getTextInputValue('reason').trim();
+      if(!Number.isSafeInteger(amount)||amount<hb.min||amount>hb.max)return i.reply({content:`The handbook range for ${hb.label} is ${hb.min}–${hb.max} strikes.`,flags:MessageFlags.Ephemeral});
+      if(!reason)return i.reply({content:'A reason is required.',flags:MessageFlags.Ephemeral});
+      upsertPlayer.run(report.player_uuid,report.username,normalizeName(report.username),new Date().toISOString());ensureTotal.run(report.player_uuid);
+      const proposalId=createProposal({playerUuid:report.player_uuid,username:report.username,action:'add',amount,reason,source:'anticheat',staffIdentity:`${i.user.tag} (${i.user.id})`});
+      await publishProposal(proposalId);
+      await i.message?.reply({content:`⚖️ <@${i.user.id}> proposed **+${amount}** strikes for **${report.username}**. Waiting for owner approval.`,allowedMentions:{parse:[]}}).catch(()=>{});
+      return i.reply({content:`Strike proposal (+${amount}) sent to the owner for approval.`,flags:MessageFlags.Ephemeral});
+    }
+  }catch(e){console.error('Anti-cheat action failed:',e);if(i.isRepliable()&&!i.replied&&!i.deferred)await i.reply({content:'That anti-cheat action failed. Check the Railway logs.',flags:MessageFlags.Ephemeral}).catch(()=>{});}
+});
 app.post('/api/v1/minecraft/status',(req,res)=>{
   if(req.body?.status==='offline')activePlayerGoal.markOffline();
   refreshActiveGoalProgress(true).catch(()=>{});
@@ -578,8 +657,9 @@ async function ensurePanel(){
   else await m.edit(payload);
   db.prepare(`INSERT INTO app_state(key,value) VALUES('panel_message_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(m.id);
 }
-function allowed(i){return canManageStrikes(i,{guildId:GUILD_ID,roleIds:STAFF_ROLE_IDS});}
-function owner(i){return i.guildId===GUILD_ID && i.member?.roles?.cache?.has(OWNER_ROLE_ID);}
+// Owner and Co-Owner have the same strike powers.
+function owner(i){return i.guildId===GUILD_ID && isOwnerLevel(i.member,{guild:i.guild,userId:i.user?.id,ownerRoleId:OWNER_ROLE_ID,coOwnerRoleId:CO_OWNER_ROLE_ID});}
+function allowed(i){return canManageStrikes(i,{guildId:GUILD_ID,roleIds:STAFF_ROLE_IDS}) || owner(i);}
 const PAGE_SIZE = 25;
 const allPlayers = () => db.prepare(`
   SELECT p.uuid, p.username, COALESCE(s.total, 0) AS total
@@ -693,8 +773,8 @@ client.once(Events.ClientReady, async () => {
 client.on(Events.InteractionCreate, async i=>{
   try{
     if((!i.isButton()&&!i.isModalSubmit())||typeof i.customId!=='string'||!i.customId.startsWith('activegoal:'))return;
-    const isOwner=i.guildId===GUILD_ID&&(i.user.id===i.guild?.ownerId||i.member?.roles?.cache?.has(OWNER_ROLE_ID));
-    if(!isOwner)return i.reply({content:'Only the server owner can set the active player goal.',flags:MessageFlags.Ephemeral});
+    const isOwner=owner(i);
+    if(!isOwner)return i.reply({content:'Only the Owner or Co-Owner can set the active player goal.',flags:MessageFlags.Ephemeral});
     if(i.channelId!==ACTIVE_GOAL_MANAGEMENT_CHANNEL_ID)return i.reply({content:'Use the Active Goal controls in the configured goal management channel.',flags:MessageFlags.Ephemeral});
     if(i.isButton()&&i.customId==='activegoal:set')return i.showModal(activeGoalModal());
     if(i.isModalSubmit()&&i.customId==='activegoal:configure'){
@@ -747,7 +827,10 @@ appealRetryTimer.unref?.();
 async function ensureApprovalChannel() {
   if (strikeApprovalChannelId) {
     const existing = await client.channels.fetch(strikeApprovalChannelId).catch(() => null);
-    if (existing?.isTextBased()) return existing;
+    if (existing?.isTextBased()) {
+      await shareApprovalChannelWithCoOwner(existing);
+      return existing;
+    }
     throw new Error('STRIKE_APPROVAL_CHANNEL_ID does not point to an accessible text channel');
   }
   const guild = await client.guilds.fetch(GUILD_ID);
@@ -769,7 +852,22 @@ async function ensureApprovalChannel() {
   strikeApprovalChannelId = channel.id;
   db.prepare(`INSERT INTO app_state(key,value) VALUES('strike_approval_channel_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(channel.id);
   console.log(`Created private owner-only strike approval channel ${channel.id}`);
+  await shareApprovalChannelWithCoOwner(channel);
   return channel;
+}
+
+// Co-Owner sees and uses #strike-approvals like the Owner. Never throws: a missing role or
+// permission only logs a warning and leaves the channel as it was.
+async function shareApprovalChannelWithCoOwner(channel) {
+  try {
+    const role = await findCoOwnerRole(channel.guild, CO_OWNER_ROLE_ID);
+    if (!role) { console.warn('Co-Owner role not found; #strike-approvals stays owner-only'); return; }
+    if (channel.permissionOverwrites?.cache?.has(role.id)) return;
+    await channel.permissionOverwrites.edit(role.id, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true }, { reason: 'Co-Owner has the same strike approval access as Owner' });
+    console.log(`Gave Co-Owner access to strike approval channel ${channel.id}`);
+  } catch (error) {
+    console.warn('Could not give Co-Owner access to #strike-approvals:', error?.message || error);
+  }
 }
 
 client.on(Events.InteractionCreate, async i => {

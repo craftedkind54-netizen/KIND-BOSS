@@ -11,18 +11,26 @@ const divider = (spacing = 1) => ({ type: 14, divider: true, spacing });
 const button = (custom_id, label, emoji, style) => ({ type: 2, custom_id, label, emoji: { name: emoji }, style });
 const section = (content, accessory) => ({ type: 9, components: [td(content)], accessory });
 
-/** The public "open a ticket" panel: each choice has its button right beside it. */
-function buildSupportPanelComponents() {
+// Same button colours as the classic support forms panel.
+const FORM_STYLE = { complaint: BUTTON.Primary, report: BUTTON.Danger, poll: BUTTON.Secondary, question: BUTTON.Success };
+
+/**
+ * The public support panel (support forms): each form has its button right
+ * beside what it is for. `types` is supportForms' TYPES map
+ * ({ key: { label, emoji, blurb } }); buttons keep the `sf:new:<key>` ids.
+ */
+function buildSupportFormsPanelComponents(types) {
   return {
     components: [{
       type: 17,
       accent_color: 0x3498db,
       components: [
-        td(`## ${PANEL_TITLE}\nNeed help? Open a private ticket and choose who can see it.`),
+        td(`## ${PANEL_TITLE}\nNeed help? Choose an option below and fill out the short form.`),
         divider(1),
-        section('### 👤 Specific Staff\nPick one or more staff members to handle your ticket.', button('ticket_specific_staff', 'Specific Staff', '👤', BUTTON.Primary)),
-        section('### 🛡️ All Staff\nLet the whole staff team see your ticket and help.', button('ticket_all_staff', 'All Staff', '🛡️', BUTTON.Success)),
+        ...Object.entries(types).map(([key, t]) =>
+          section(`### ${t.emoji} ${t.label}\n${t.blurb}`, button(`sf:new:${key}`, t.label, t.emoji, FORM_STYLE[key] ?? BUTTON.Secondary))),
         divider(1),
+        td('👤 You can ask for a **specific staff member**. Your private ticket opens when a staff member picks up your request, and only they can see it unless they add more staff.'),
         td('-# 🔒 Every ticket is private · Kind SMP Support System'),
       ],
     }],
@@ -70,4 +78,4 @@ function buildTicketArchiveComponents({ channelName, channelId, ownerLine, close
   };
 }
 
-module.exports = { PANEL_TITLE, buildSupportPanelComponents, buildTicketWelcomeComponents, buildTicketArchiveComponents };
+module.exports = { PANEL_TITLE, buildSupportFormsPanelComponents, buildTicketWelcomeComponents, buildTicketArchiveComponents };

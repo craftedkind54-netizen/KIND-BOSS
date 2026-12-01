@@ -9,12 +9,16 @@ const textOf = payload => v2.messageText({ components: payload.components });
 const buttons = payload => JSON.stringify(payload.components).match(/"custom_id":"[^"]+"/g) || [];
 const fits = payload => v2.textLength(payload.components) <= v2.TEXT_LIMIT && v2.countComponents(payload.components) <= v2.COMPONENT_LIMIT;
 
-test('support panel keeps both ticket buttons and the title old panels are cleaned up by', () => {
-  const panel = t.buildSupportPanelComponents();
+test('support forms panel keeps all four form buttons beside what they are for', () => {
+  const { TYPES } = require('../src/supportForms');
+  const panel = t.buildSupportFormsPanelComponents(TYPES);
   assert.equal(panel.flags & (1 << 15), 1 << 15);
-  assert.deepEqual(buttons(panel), ['"custom_id":"ticket_specific_staff"', '"custom_id":"ticket_all_staff"']);
+  assert.deepEqual(buttons(panel), Object.keys(TYPES).map(k => `"custom_id":"sf:new:${k}"`));
+  const sections = panel.components[0].components.filter(c => c.type === 9);
+  assert.equal(sections.length, Object.keys(TYPES).length);
+  for (const [key, type] of Object.entries(TYPES)) assert.match(textOf(panel), new RegExp(type.blurb.replace(/[.*+?^${}()|[]\]/g, '\$&')), key);
   assert.deepEqual(v2.messageTitles({ components: panel.components }), [t.PANEL_TITLE]);
-  assert.match(textOf(panel), /private/);
+  assert.match(textOf(panel), /specific staff member/);
   assert.ok(fits(panel));
 });
 

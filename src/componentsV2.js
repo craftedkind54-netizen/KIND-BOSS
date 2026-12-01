@@ -171,6 +171,12 @@ function mergeFlags(flags) {
  */
 function convertOptions(options, { targetIsV2 = false, defaultMentions } = {}) {
   if (!options || typeof options !== 'object') return options;
+  // `componentsV2: false` keeps a message classic, e.g. when the bot later reads
+  // data back out of its embed (support form queue posts).
+  if (options.componentsV2 === false) {
+    const { componentsV2, ...classic } = options;
+    return classic;
+  }
   const alreadyV2 = hasV2(options.flags);
   const hasEmbedsKey = Array.isArray(options.embeds);
   const hasContent = typeof options.content === 'string' && options.content.length > 0;

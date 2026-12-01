@@ -4,11 +4,13 @@ const Database = require('better-sqlite3');
 const crypto = require('crypto');
 const path = require('node:path');
 const { createApplicationDiscordLookup } = require('./playerDiscordLinks');
+const { messageTitles, messageText, reuseBody, hasCustomId, enabled: componentsV2Enabled } = require('./componentsV2');
+const { buildManagementComponents, buildActiveStrikeComponents } = require('./strikePresentation');
 const { punishmentFor, projectedTotal } = require('./strikePolicy');
 const { reversibleStrikeAmount } = require('./strikeAppealPolicy');
 const { createStaffCommandEmbed } = require('./staffAudit');
 const { createActivePlayerGoal } = require('./activePlayerGoal');
-const { buildActiveGoalPanel } = require('./activeGoalPresentation');
+const { buildActiveGoalPanel, buildActiveGoalComponents, buildGoalControlsComponents, buildGoalCompletedComponents, GOAL_HEADER, CONTROLS_TITLE } = require('./activeGoalPresentation');
 const { strikeStaffRoleIds, canManageStrikes } = require('./strikeStaffAccess');
 const { formatApprovedStrikeNotice } = require('./strikeNotice');
 const { createTeamSync } = require('./teamSync');
@@ -173,7 +175,7 @@ function proposalEmbed(p) {
  return new EmbedBuilder().setColor(0x8b5cf6).setTitle(`Strike ${p.action} request · ${p.username}`)
   .setDescription(`**Minecraft username:** ${p.username}\n**Discord account:** ${discordUserId ? `<@${discordUserId}>` : 'No approved application link found'}\n**Requested by:** ${p.staff_identity}\n**Source:** ${p.source}\n**Reason:** ${p.reason}`)
   .addFields({name:'Current total',value:String(current),inline:true},{name:'Requested change',value:`${p.action==='add'?'+':'−'}${p.amount}`,inline:true},{name:'Projected total',value:String(projected),inline:true},
-   ...(punishment?[{name:'If approved',value:`${punishment.type==='jail'?'Jail':'Temporary ban'} · ${punishment.duration}`,inline:true}]:[]))
+   ...(punishment?[{name:'If approved',value:`${punishment.type==='jail'?'Jail · '+punishment.duration:punishment.type==='ban'?'Permanent ban':'Temporary ban · '+punishment.duration}`,inline:true}]:[]))
   .setFooter({text:`Proposal ${p.proposal_id}`}).setTimestamp(new Date(p.created_at));
 }
 const proposalRows = id => [new ActionRowBuilder().addComponents(
@@ -280,12 +282,17 @@ function decideAppeal(id,owner,approve){
   return {appeal,result};
  })();
 }
+function activePayload(p){
+ if(!componentsV2Enabled())return {embeds:[activeEmbed(p)],components:activeRows(p.uuid)};
+ const pending=Boolean(db.prepare(`SELECT 1 FROM strike_appeals WHERE player_uuid=? AND status='pending'`).get(p.uuid));
+ return buildActiveStrikeComponents({player:p,latest:latestFor(p.uuid)||null,discordUserId:discordUserIdForPlayer(p.uuid),appealPending:pending,appealAvailable:Boolean(latestAppealableStrike(p.uuid))});
+}
 async function syncActiveEntry(uuid){
  if(!client.isReady())return; const p=db.prepare(`SELECT p.uuid,p.username,s.total FROM players p JOIN strike_totals s ON s.player_uuid=p.uuid WHERE p.uuid=?`).get(uuid); if(!p)return;
  const channel=await client.channels.fetch(STRIKE_LOG_CHANNEL_ID).catch(()=>null); if(!channel?.isTextBased())return;
  const map=db.prepare(`SELECT message_id FROM discord_active_messages WHERE player_uuid=?`).get(uuid);
  if(p.total<=0){if(map){const m=await channel.messages.fetch(map.message_id).catch(()=>null);if(m)await m.delete().catch(()=>{});db.prepare(`DELETE FROM discord_active_messages WHERE player_uuid=?`).run(uuid);}return;}
- let m=map?await channel.messages.fetch(map.message_id).catch(()=>null):null; if(m)await m.edit({embeds:[activeEmbed(p)],components:activeRows(uuid)}); else {m=await channel.send({embeds:[activeEmbed(p)],components:activeRows(uuid)});db.prepare(`INSERT INTO discord_active_messages(player_uuid,message_id,updated_at) VALUES(?,?,?) ON CONFLICT(player_uuid) DO UPDATE SET message_id=excluded.message_id,updated_at=excluded.updated_at`).run(uuid,m.id,new Date().toISOString());}
+ let m=map?await channel.messages.fetch(map.message_id).catch(()=>null):null; if(m)await m.edit(activePayload(p)); else {m=await channel.send(activePayload(p));db.prepare(`INSERT INTO discord_active_messages(player_uuid,message_id,updated_at) VALUES(?,?,?) ON CONFLICT(player_uuid) DO UPDATE SET message_id=excluded.message_id,updated_at=excluded.updated_at`).run(uuid,m.id,new Date().toISOString());}
 }
 async function publishApprovedStrikeNotice(proposal,result){
  const channel=await client.channels.fetch(STRIKE_PLAYER_NOTICE_CHANNEL_ID).catch(()=>null);
@@ -307,35 +314,44 @@ function activeGoalSettingsEmbed(){
 function activeGoalSettingsRows(){return [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('activegoal:set').setLabel('Set Active Goal').setStyle(ButtonStyle.Primary))];}
 function activeGoalProgressEmbed(g=activePlayerGoal.snapshot()){
   const panel=buildActiveGoalPanel(g);
-  return new EmbedBuilder().setColor(0x35c5b5)
+  return new EmbedBuilder().setColor(panel.color)
     .setTitle(panel.title)
     .setDescription(panel.description)
     .addFields(panel.fields)
     .setFooter({text:panel.footer});
 }
-async function upsertGoalMessage(channelId,key,embed,components=[],files=[]){
+// Older names the goal panel was posted under, so a redeploy updates it instead of posting a second copy.
+const GOAL_PANEL_TITLES=[GOAL_HEADER,'🏆 KIND SMP | WEEKLY PLAYER GOAL','🏆 KIND SMP · ACTIVE PLAYER GOAL','🏆 KIND SMP - Weekly Player Goal'];
+const isGoalPanel=m=>messageTitles(m).some(t=>GOAL_PANEL_TITLES.includes(t))||messageText(m).includes(`-# ${GOAL_HEADER}`);
+const isGoalControls=m=>messageTitles(m).some(t=>t.includes(CONTROLS_TITLE));
+function activeGoalSettingsPayload(g=activePlayerGoal.snapshot()){
+  return componentsV2Enabled()?buildGoalControlsComponents(g):{embeds:[activeGoalSettingsEmbed()],components:activeGoalSettingsRows()};
+}
+function activeGoalProgressPayload(g=activePlayerGoal.snapshot()){
+  return componentsV2Enabled()?buildActiveGoalComponents(g):{embeds:[activeGoalProgressEmbed(g)],components:[]};
+}
+async function upsertGoalMessage(channelId,key,payload,isPanel){
   const channel=await client.channels.fetch(channelId).catch(()=>null);
   if(!channel?.isTextBased())throw new Error(`Active goal channel ${channelId} is unavailable`);
-  const embeds=Array.isArray(embed)?embed:[embed];
-  const title=embeds[0]?.data.title;
   const recent=await channel.messages.fetch({limit:100}).catch(()=>null);
-  const matches=recent?[...recent.values()].filter(m=>m.author?.id===client.user.id&&m.embeds?.some(e=>
-      e.title===title||(title==='🏆 ACTIVE PLAYER GOAL'&&[
-      '🏆 KIND SMP | WEEKLY PLAYER GOAL','🏆 KIND SMP · ACTIVE PLAYER GOAL','🏆 KIND SMP - Weekly Player Goal'
-    ].includes(e.title)))):[];
+  const matches=recent?[...recent.values()].filter(m=>m.author?.id===client.user.id&&isPanel(m)):[];
+  if(!matches.length){
+    const savedId=db.prepare('SELECT value FROM app_state WHERE key=?').get(key)?.value;
+    const saved=savedId?await channel.messages.fetch(savedId).catch(()=>null):null;
+    if(saved?.author?.id===client.user.id)matches.push(saved);
+  }
   matches.sort((a,b)=>b.createdTimestamp-a.createdTimestamp);
   let message=matches[0]||null;
   for(const duplicate of matches.slice(1))await duplicate.delete().catch(()=>{});
-  const payload={embeds,components};
-  if(files.length){payload.files=files;payload.attachments=[];}
-  else if(message?.attachments?.size)payload.attachments=[];
-  if(message)await message.edit(payload);
-  else message=await channel.send(payload);
+  const body={...payload};
+  if(message?.attachments?.size)body.attachments=[];
+  if(message)await message.edit(body);
+  else message=await channel.send(body);
   db.prepare('INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,message.id);
   return message;
 }
 async function ensureActiveGoalPanels(){
-  await upsertGoalMessage(ACTIVE_GOAL_MANAGEMENT_CHANNEL_ID,'active_goal_management_message_id',activeGoalSettingsEmbed(),activeGoalSettingsRows());
+  await upsertGoalMessage(ACTIVE_GOAL_MANAGEMENT_CHANNEL_ID,'active_goal_management_message_id',activeGoalSettingsPayload(),isGoalControls);
   await refreshActiveGoalProgress(true);
 }
 let lastGoalPanelEdit=0;
@@ -347,8 +363,7 @@ async function refreshActiveGoalProgress(force=false){
     const g=activePlayerGoal.snapshot();
     const channel=await client.channels.fetch(ACTIVE_GOAL_PROGRESS_CHANNEL_ID).catch(()=>null);
     if(!channel?.isTextBased())throw new Error(`Active goal channel ${ACTIVE_GOAL_PROGRESS_CHANNEL_ID} is unavailable`);
-    const panel=activeGoalProgressEmbed(g);
-    await upsertGoalMessage(ACTIVE_GOAL_PROGRESS_CHANNEL_ID,'active_goal_progress_message_id',panel);
+    await upsertGoalMessage(ACTIVE_GOAL_PROGRESS_CHANNEL_ID,'active_goal_progress_message_id',activeGoalProgressPayload(g),isGoalPanel);
   }
   catch(error){console.error('Active player goal progress update failed:',error.message);}
 }
@@ -363,7 +378,7 @@ async function announceActiveGoalCompletion(progress){
       .setTitle('🎉 KIND SMP Weekly Player Goal Completed!')
       .setDescription(`The community reached **${progress.targetPlayers} players online for ${formatGoalDuration(progress.requiredSeconds)} per day** for **${progress.streak} consecutive days**!${completedWeeks>1?` That completes **${completedWeeks} weekly streaks**.`:''}\n\n🎁 **Prize:** ${progress.prize||'The owner has not chosen a prize yet.'}`)
       .setFooter({text:`Completed ${progress.day} · ${progress.timezone} · Prize fulfillment is arranged by staff`});
-    const message=await channel.send({embeds:[embed],allowedMentions:{parse:[]}});
+    const message=await channel.send(componentsV2Enabled()?buildGoalCompletedComponents(progress,formatGoalDuration(progress.requiredSeconds)):{embeds:[embed],allowedMentions:{parse:[]}});
     db.prepare('INSERT OR IGNORE INTO active_goal_completion_announcements(local_day,message_id,announced_at) VALUES(?,?,?)')
       .run(progress.day,message.id,new Date().toISOString());
   }catch(error){console.error('Active player goal completion announcement failed:',error.message);}
@@ -477,6 +492,7 @@ app.post('/api/v1/minecraft/event', async (req,res) => {
     if(type==='active_sample'){
       const online=Number(req.body?.onlinePlayers);
       const progress=activePlayerGoal.recordSample(online);
+      await announceActiveGoalCompletion(progress);
       // Each sample comes from the live Bukkit tab list. Keep the artwork in
       // sync with that count instead of leaving it stale behind the 60s panel
       // refresh throttle.
@@ -552,13 +568,14 @@ async function ensurePanel(){
   const recent=await ch.messages.fetch({limit:100}).catch(()=>null);
   const panels=recent ? [...recent.values()].filter(msg =>
     msg.author?.id===client.user.id &&
-    msg.components?.some(row=>row.components?.some(c=>c.customId==='strike:add'))
+    hasCustomId(msg,'strike:add')
   ) : [];
   panels.sort((a,b)=>b.createdTimestamp-a.createdTimestamp);
   let m=panels[0]||null;
   for(const duplicate of panels.slice(1)) await duplicate.delete().catch(()=>{});
-  if(!m) m=await ch.send({embeds:[managementEmbed()],components:managementRows()});
-  else await m.edit({embeds:[managementEmbed()],components:managementRows()});
+  const payload=componentsV2Enabled()?buildManagementComponents():{embeds:[managementEmbed()],components:managementRows()};
+  if(!m) m=await ch.send(payload);
+  else await m.edit(payload);
   db.prepare(`INSERT INTO app_state(key,value) VALUES('panel_message_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(m.id);
 }
 function allowed(i){return canManageStrikes(i,{guildId:GUILD_ID,roleIds:STAFF_ROLE_IDS});}
@@ -772,12 +789,12 @@ client.on(Events.InteractionCreate, async i => {
         const {proposal,result}=approveProposal(id,`${i.user.tag} (${i.user.id})`);
         await syncActiveEntry(proposal.player_uuid).catch(console.error);
         await publishApprovedStrikeNotice(proposal,result).catch(error=>console.error('Could not publish approved strike notice:',error));
-        const punishment=result.punishment?` Punishment: ${result.punishment.type} for ${result.punishment.duration}.`:'';
-        await i.message.edit({embeds:[EmbedBuilder.from(i.message.embeds[0]).setColor(0x22c55e)],components:[],content:`Approved by <@${i.user.id}> · ${proposal.action} ${result.appliedAmount} strike(s) for **${proposal.username}**. New total: **${result.newTotal}**.${punishment}`,allowedMentions:{parse:[]}});
+        const punishment=result.punishment?` Punishment: ${result.punishment.type==='ban'?'permanent ban':result.punishment.type+' for '+result.punishment.duration}.`:'';
+        await i.message.edit(reuseBody(i.message,{components:[],content:`Approved by <@${i.user.id}> · ${proposal.action} ${result.appliedAmount} strike(s) for **${proposal.username}**. New total: **${result.newTotal}**.${punishment}`,allowedMentions:{parse:[]}},{color:0x22c55e}));
         return i.reply({content:`Approved. **${proposal.username}** now has ${result.newTotal} strike(s).${punishment}`,flags:MessageFlags.Ephemeral});
       }
       const proposal=denyProposal(id,`${i.user.tag} (${i.user.id})`);
-      await i.message.edit({embeds:[EmbedBuilder.from(i.message.embeds[0]).setColor(0xef4444)],components:[],content:`Denied by <@${i.user.id}> · No strike change was applied for **${proposal.username}**.`,allowedMentions:{parse:[]}});
+      await i.message.edit(reuseBody(i.message,{components:[],content:`Denied by <@${i.user.id}> · No strike change was applied for **${proposal.username}**.`,allowedMentions:{parse:[]}},{color:0xef4444}));
       return i.reply({content:'Proposal denied. No strike was added or removed.',flags:MessageFlags.Ephemeral});
     }
 
@@ -788,7 +805,7 @@ client.on(Events.InteractionCreate, async i => {
       await syncActiveEntry(appeal.player_uuid).catch(console.error);
       const reversal=db.prepare(`SELECT id FROM minecraft_punishment_reversals WHERE appeal_id=?`).get(id);
       const appealResult=`Appeal approved by <@${i.user.id}>. Removed ${result.appliedAmount} strike(s) from **${appeal.username}** (new total: ${result.newTotal}). Minecraft unban/unjail queued${reversal?` as reversal #${reversal.id}`:''}.`;
-      await i.message.edit({embeds:[EmbedBuilder.from(i.message.embeds[0]).setColor(0x22c55e)],components:[],content:appealResult,allowedMentions:{parse:[]}});
+      await i.message.edit(reuseBody(i.message,{components:[],content:appealResult,allowedMentions:{parse:[]}},{color:0x22c55e}));
       return i.reply({content:`✅ ${appealResult}`,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
     }
     if (i.isButton() && i.customId.startsWith('strike:deny-appeal:')) {
@@ -796,7 +813,7 @@ client.on(Events.InteractionCreate, async i => {
       const id=i.customId.slice('strike:deny-appeal:'.length);
       const {appeal}=decideAppeal(id,`${i.user.tag} (${i.user.id})`,false);
       await syncActiveEntry(appeal.player_uuid).catch(console.error);
-      await i.message.edit({embeds:[EmbedBuilder.from(i.message.embeds[0]).setColor(0xef4444)],components:[],content:`Appeal denied by <@${i.user.id}> for **${appeal.username}**. The strike and punishment were not changed.`,allowedMentions:{parse:[]}});
+      await i.message.edit(reuseBody(i.message,{components:[],content:`Appeal denied by <@${i.user.id}> for **${appeal.username}**. The strike and punishment were not changed.`,allowedMentions:{parse:[]}},{color:0xef4444}));
       return i.reply({content:'Appeal denied. No strike or punishment change was applied.',flags:MessageFlags.Ephemeral});
     }
     if (i.isButton() && i.customId.startsWith('strike:appeal:')) {

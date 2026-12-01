@@ -6,6 +6,7 @@ function punishmentFor(total) {
   if (total <= 3) return { type: 'jail', duration: '5m' };
   if (total <= 6) return { type: 'jail', duration: '10m' };
   if (total <= 9) return { type: 'jail', duration: '15m' };
+  if (total >= 20) return { type: 'ban', duration: 'permanent' };
   return { type: 'tempban', duration: ({ 10: '2d', 11: '4d', 12: '6d', 13: '10d12h', 14: '17d12h', 15: '30d' })[Math.min(total, 15)] };
 }
 

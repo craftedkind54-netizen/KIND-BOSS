@@ -11,6 +11,8 @@ const {
   AttachmentBuilder,
   Events,
 } = require('discord.js');
+const { messageTitles, messageText, enabled: componentsV2Enabled } = require('./componentsV2');
+const { buildSupportPanelComponents, buildTicketWelcomeComponents, buildTicketArchiveComponents } = require('./ticketPresentation');
 
 // =====================================================
 // KIND SMP SUPPORT BOT
@@ -267,7 +269,7 @@ async function createSupportPanel(
       (message) =>
         message.author.id ===
           client.user.id &&
-        ['🎫 Crafted SMP Support', '🎫 Kind SMP Support'].includes(message.embeds[0]?.title)
+        ['🎫 Crafted SMP Support', '🎫 Kind SMP Support'].includes(messageTitles(message)[0])
     );
 
   for (
@@ -341,15 +343,11 @@ async function createSupportPanel(
           )
       );
 
-  await channel.send({
-    embeds: [
-      embed,
-    ],
-
-    components: [
-      buttons,
-    ],
-  });
+  await channel.send(
+    componentsV2Enabled()
+      ? buildSupportPanelComponents()
+      : { embeds: [embed], components: [buttons] }
+  );
 
   console.log(
     '✅ Support panel created.'
@@ -663,24 +661,16 @@ async function createTicket({
         );
 
     try {
-    await ticketChannel.send({
-      content:
-        `${member}`,
-
-      embeds: [
-        embed,
-      ],
-
-      components: [
-        closeButton,
-      ],
-
-      allowedMentions: {
-        users: [
-          member.id,
-        ],
-      },
-    });
+    await ticketChannel.send(
+      componentsV2Enabled()
+        ? buildTicketWelcomeComponents({ memberId: member.id, username: member.user.username, privacyText })
+        : {
+          content: `${member}`,
+          embeds: [embed],
+          components: [closeButton],
+          allowedMentions: { users: [member.id] },
+        }
+    );
 
     } catch (error) {
       // The private channel already exists: do not report creation failure or
@@ -896,6 +886,14 @@ async function createTranscript(
       lines.push(
         `Discord embeds: ${message.embeds.length}`
       );
+    }
+
+    // Bot messages posted as Components V2 keep their text in components.
+    const componentText =
+      messageText(message);
+
+    if (componentText) {
+      lines.push(componentText);
     }
 
     lines.push('');
@@ -1254,15 +1252,21 @@ async function closeTicket(
     // SAVE CLOSED TICKET
     // =================================================
 
-    await archiveChannel.send({
-      embeds: [
-        archiveEmbed,
-      ],
-
-      files: [
-        transcript.file,
-      ],
-    });
+    await archiveChannel.send(
+      componentsV2Enabled()
+        ? {
+          ...buildTicketArchiveComponents({
+            channelName: channel.name,
+            channelId: channel.id,
+            ownerLine: ticketOwner ? `${ticketOwner.user.tag} (<@${ticketOwner.id}>)` : `<@${ticketOwnerId}>`,
+            closedByLine: `${interaction.user.tag} (<@${interaction.user.id}>)`,
+            ticketType,
+            transcriptName: transcript.file?.name,
+          }),
+          files: [transcript.file],
+        }
+        : { embeds: [archiveEmbed], files: [transcript.file] }
+    );
 
     // =================================================
     // SAVE IMAGES / EVIDENCE (before channel delete)

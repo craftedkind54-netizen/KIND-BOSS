@@ -9,7 +9,7 @@ function formatApprovedStrikeNotice(proposal,result){
   `**Current strikes:** ${result.newTotal}`,
   `**Reason:** ${(proposal.reason||'No reason provided').slice(0,900)}`,
  ];
- if(result.punishment)lines.push(`**Punishment:** ${result.punishment.type} · ${result.punishment.duration}`);
+ if(result.punishment)lines.push(`**Punishment:** ${result.punishment.type==='ban'?'permanent ban':result.punishment.type+' · '+result.punishment.duration}`);
  return lines.join('\n');
 }
 

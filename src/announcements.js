@@ -3,6 +3,8 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { DateTime } = require('luxon');
+const { messageTitles, reuseBody, enabled: componentsV2Enabled } = require('./componentsV2');
+const { buildDashboardComponents } = require('./announcementPresentation');
 
 const {
   Client,
@@ -464,15 +466,19 @@ async function createDashboard() {
   const messages = await channel.messages.fetch({ limit: 50 });
   const existing = messages.find(message =>
     message.author.id === client.user.id &&
-    message.embeds?.[0]?.title === '🛠️ KIND SMP Announcement Dashboard'
+    messageTitles(message)[0] === '🛠️ KIND SMP Announcement Dashboard'
   );
 
+  const payload = componentsV2Enabled()
+    ? buildDashboardComponents()
+    : { embeds: [dashboardEmbed()], components: [dashboardButtons()] };
+
   if (existing) {
-    await existing.edit({ embeds: [dashboardEmbed()], components: [dashboardButtons()] });
+    await existing.edit(payload);
     return;
   }
 
-  await channel.send({ embeds: [dashboardEmbed()], components: [dashboardButtons()] });
+  await channel.send(payload);
 }
 
 function contentMenu() {
@@ -1258,7 +1264,7 @@ async function decideAnnouncementApproval(interaction, decision, id) {
 
   if (decision === 'reject') {
     saveAnnouncementApprovals(approvals.filter(entry => entry.id !== id));
-    return interaction.update({ content: `❌ Rejected by <@${interaction.user.id}>.`, embeds: interaction.message.embeds, components: [] });
+    return interaction.update(reuseBody(interaction.message, { content: `❌ Rejected by <@${interaction.user.id}>.`, components: [] }));
   }
 
   item.status = 'processing';
@@ -1277,7 +1283,7 @@ async function decideAnnouncementApproval(interaction, decision, id) {
       resultText = `✅ Approved by <@${interaction.user.id}> and posted.`;
     }
     saveAnnouncementApprovals(approvals.filter(entry => entry.id !== id));
-    return interaction.editReply({ content: resultText, embeds: interaction.message.embeds, components: [] });
+    return interaction.editReply(reuseBody(interaction.message, { content: resultText, components: [] }));
   } catch (error) {
     item.status = 'pending';
     saveAnnouncementApprovals(approvals);
@@ -1420,9 +1426,11 @@ async function processSchedules() {
 }
 
 async function showScheduled(interaction) {
+  // Acknowledge within Discord's 3-second window before reading schedules.
+  await interaction.deferReply({ ephemeral: true });
   const schedules = loadSchedules();
   if (schedules.length === 0) {
-    return interaction.reply({ content: '📭 There are no scheduled posts.', ephemeral: true });
+    return interaction.editReply({ content: '📭 There are no scheduled posts.' });
   }
 
   const options = schedules.slice(0, 25).map(item => ({
@@ -1433,14 +1441,13 @@ async function showScheduled(interaction) {
       : 'Unknown time',
   }));
 
-  return interaction.reply({
+  return interaction.editReply({
     content: '**🕒 Scheduled Content**',
     components: [
       new ActionRowBuilder().addComponents(
         new StringSelectMenuBuilder().setCustomId('scheduled_select').setPlaceholder('Choose Scheduled Content').addOptions(options)
       ),
     ],
-    ephemeral: true,
   });
 }
 
@@ -1529,10 +1536,11 @@ client.on(Events.InteractionCreate, async interaction => {
     if (interaction.isButton() && approvalMatch) return decideAnnouncementApproval(interaction, approvalMatch[1], approvalMatch[2]);
 
     if (interaction.isButton() && interaction.customId === 'create_content') {
-      return interaction.reply({
+      // Acknowledge within Discord's 3-second window before doing any work.
+      await interaction.deferReply({ ephemeral: true });
+      return interaction.editReply({
         content: '**What do you want to create?**',
         components: [contentMenu()],
-        ephemeral: true,
       });
     }
 

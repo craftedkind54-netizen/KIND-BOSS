@@ -10,6 +10,7 @@ const {
   StringSelectMenuBuilder, UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
   MessageFlags, Events, LabelBuilder, FileUploadBuilder,
 } = require('discord.js');
+const { buildSupportFormsPanelComponents } = require('./ticketPresentation');
 
 const TYPES = {
   complaint: { label: 'Make a Complaint', emoji: '📝', channel: 'complaints', title: '📝 Complaint', color: 0xe67e22, blurb: 'Tell staff about a problem on the server.' },
@@ -223,6 +224,8 @@ module.exports = function setupSupportForms(d) {
         embeds: [embed],
         components: queueRows(),
         allowedMentions: { users: specific ? [target] : [] },
+        // Stays a classic embed: parseMeta/withStatus read the footer and status line back.
+        componentsV2: false,
       };
       // Re-upload the files so they stay on the staff post (form upload links expire).
       // If they are too big for this server's upload limit, post the links instead.
@@ -250,7 +253,7 @@ module.exports = function setupSupportForms(d) {
         const embed = withStatus(i.message, `📁 Sent to ticket log by <@${i.user.id}> (no ticket opened)`);
         const files = [...(i.message.attachments?.values() || [])].map(a => ({ attachment: a.url, name: a.name }));
         await log.send({ embeds: [embed], files }).catch(() => log.send({ embeds: [embed] }));
-        await i.message.edit({ embeds: [embed], components: [] });
+        await i.message.edit({ embeds: [embed], components: [], componentsV2: false });
         return i.editReply('📁 Sent to the ticket log.');
       }
 
@@ -270,7 +273,7 @@ module.exports = function setupSupportForms(d) {
       });
       // Files go with the request into the ticket; if they can't be copied, staff still see them on the queue post.
       await ticketPost(true).catch(() => ticketPost(false)).catch(e => console.error('Support form ticket post error:', e));
-      await i.message.edit({ embeds: [withStatus(i.message, `🟢 Ticket opened by <@${i.user.id}>: ${ticket}`)], components: [] });
+      await i.message.edit({ embeds: [withStatus(i.message, `🟢 Ticket opened by <@${i.user.id}>: ${ticket}`)], components: [], componentsV2: false });
       return i.editReply(`✅ Ticket opened: ${ticket}`);
     }
 
@@ -308,7 +311,7 @@ module.exports = function setupSupportForms(d) {
     catch (e) { console.error('Support forms channel setup error:', e); }
   });
 
-  return { panelEmbed, panelRows, parseMeta, TYPES, FIELDS };
+  return { panelEmbed, panelRows, panelComponents: () => buildSupportFormsPanelComponents(TYPES), parseMeta, TYPES, FIELDS };
 };
 module.exports.parseMeta = parseMeta;
 module.exports.TYPES = TYPES;

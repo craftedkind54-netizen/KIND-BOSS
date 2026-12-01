@@ -15,7 +15,9 @@ test('cumulative strike total selects the agreed jail and temp-ban schedule', ()
   assert.deepEqual(punishmentFor(13), { type: 'tempban', duration: '10d12h' });
   assert.deepEqual(punishmentFor(14), { type: 'tempban', duration: '17d12h' });
   assert.deepEqual(punishmentFor(15), { type: 'tempban', duration: '30d' });
-  assert.deepEqual(punishmentFor(20), { type: 'tempban', duration: '30d' });
+  assert.deepEqual(punishmentFor(19), { type: 'tempban', duration: '30d' });
+  assert.deepEqual(punishmentFor(20), { type: 'ban', duration: 'permanent' });
+  assert.deepEqual(punishmentFor(22), { type: 'ban', duration: 'permanent' });
 });
 
 test('punishment is based on the total after the proposed change', () => {

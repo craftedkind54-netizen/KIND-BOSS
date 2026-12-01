@@ -317,6 +317,8 @@ public final class KindBossBridge extends JavaPlugin implements Listener, Comman
                                             .replaceAll("[\\r\\n;]", " ").replace((char) 34, ' ');
                                     String command = "jail".equals(punishment)
                                             ? "jail " + username + " " + duration + " " + safeReason
+                                            : "ban".equals(punishment)
+                                            ? "ban " + username + " " + safeReason
                                             : "tempban " + username + " " + duration + " " + safeReason;
                                     if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command)) {
                                         getLogger().warning("CraftedCore did not accept the strike punishment command for " + username + ". Cursor was not advanced.");

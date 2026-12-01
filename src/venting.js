@@ -9,6 +9,8 @@ const {
   TextInputStyle,
   PermissionsBitField,
 } = require('discord.js');
+const { hasCustomId, enabled: componentsV2Enabled } = require('./componentsV2');
+const { buildVentPanelComponents, buildVentPostComponents } = require('./communityPresentation');
 
 const client = global.__KIND_BOSS_CLIENT;
 const GUILD_ID = process.env.GUILD_ID || '1555704317552361563';
@@ -52,13 +54,17 @@ async function ensurePanel() {
   const messages = await channel.messages.fetch({ limit: 50 });
   const existing = messages.find(m =>
     m.author.id === client.user.id &&
-    m.components.some(row => row.components.some(c => c.customId === PANEL_BUTTON_ID))
+    hasCustomId(m, PANEL_BUTTON_ID)
   );
 
+  const payload = componentsV2Enabled()
+    ? buildVentPanelComponents(SUPPORT_CHANNEL_ID, PANEL_BUTTON_ID)
+    : { embeds: [panelEmbed()], components: [panelRow()] };
+
   if (existing) {
-    await existing.edit({ embeds: [panelEmbed()], components: [panelRow()] });
+    await existing.edit(payload);
   } else {
-    await channel.send({ embeds: [panelEmbed()], components: [panelRow()] });
+    await channel.send(payload);
   }
 }
 
@@ -123,7 +129,7 @@ client.on(Events.InteractionCreate, async interaction => {
         .setFooter({ text: 'Please respond with kindness. The sender is anonymous.' })
         .setTimestamp();
 
-      await feed.send({ embeds: [embed], allowedMentions: { parse: [] } });
+      await feed.send(componentsV2Enabled() ? buildVentPostComponents(text) : { embeds: [embed], allowedMentions: { parse: [] } });
       await interaction.reply({ content: `✅ Your vent was posted anonymously in <#${VENTING_CHANNEL_ID}>.`, ephemeral: true });
     }
   } catch (error) {

@@ -54,7 +54,7 @@ function hourLabel(hour) {
 // dayStart is the unix second of today's server-local midnight.
 const DAY_LETTERS = ['🇸', '🇲', '🇹', '🇼', '🇹', '🇫', '🇸'];
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-function buildHeatmap(heatmap, target, dayStart, todayWeekday = null, timezone = 'UTC') {
+function heatmapLines(heatmap, target, dayStart, todayWeekday = null, timezone = 'UTC') {
   const cells = heatmap?.cells;
   if (!Array.isArray(cells) || !cells.some(row => row.some(value => value != null))) return null;
   const step = heatmap.bucketHours || 1;
@@ -94,7 +94,12 @@ function buildHeatmap(heatmap, target, dayStart, todayWeekday = null, timezone =
     lines.push(`🎯 Most players are on around **${label(best.b)}** (avg ${best.value.toFixed(1)}, ${Math.round(best.value / target * 100)}% of the goal)`);
   }
   lines.push(`-# Share of the ${target}-player goal: ${NO_PLAYERS} none  ${HEAT.slice().reverse().map(level => `${level.emoji} ${level.label}`).join('  ')} · ⭐ busiest times`);
-  return [{ name: '📊 When players are online this week', value: lines.join('\n'), inline: false }];
+  return lines;
+}
+
+function buildHeatmap(heatmap, target, dayStart, todayWeekday = null, timezone = 'UTC') {
+  const lines = heatmapLines(heatmap, target, dayStart, todayWeekday, timezone);
+  return lines ? [{ name: '📊 When players are online this week', value: lines.join('\n'), inline: false }] : null;
 }
 
 function buildActiveGoalPanel(goal) {
@@ -141,4 +146,120 @@ function buildActiveGoalPanel(goal) {
   };
 }
 
-module.exports = { buildActiveGoalPanel, buildHeatmap, formatDuration, progressBar, COLORS };
+// ---------------------------------------------------------------------------
+// Components V2 versions (hand-built layouts; the embed versions above stay as
+// the fallback when KIND_BOSS_COMPONENTS_V2=off).
+// ---------------------------------------------------------------------------
+
+const V2_FLAG = 1 << 15; // MessageFlags.IsComponentsV2
+const GOAL_HEADER = '🏆 ACTIVE PLAYER GOAL';
+const CONTROLS_TITLE = 'Active Player Goal — Owner Controls';
+const td = content => ({ type: 10, content });
+const divider = (spacing = 1) => ({ type: 14, divider: true, spacing });
+const gap = (spacing = 1) => ({ type: 14, divider: false, spacing });
+const plural = (n, word) => `${n} ${n === 1 ? word : `${word}s`}`;
+
+function goalColor(goal) {
+  const enoughPlayers = goal.sampleFresh && goal.onlinePlayers >= goal.targetPlayers;
+  return goal.streak >= 7 ? COLORS.weekly : goal.dayQualified ? COLORS.complete : enoughPlayers ? COLORS.counting : COLORS.idle;
+}
+
+/** The live goal panel as one V2 container: prize up top, the three stats, the week grid, then the rules. */
+function buildActiveGoalComponents(goal) {
+  const enoughPlayers = goal.sampleFresh && goal.onlinePlayers >= goal.targetPlayers;
+  const weeklyDone = goal.streak >= 7;
+  const missing = Math.max(0, goal.targetPlayers - goal.onlinePlayers);
+
+  const header = [
+    `-# ${GOAL_HEADER}`,
+    `# 🎁 ${goal.prize || 'Prize coming soon'}`,
+    `Get **${goal.targetPlayers} players** online together for **${formatDuration(goal.requiredSeconds)} a day**, **7 days in a row**. Hop on and bring a friend!`,
+  ].join('\n');
+
+  const online = goal.sampleFresh
+    ? `### 👥 Online now · ${goal.onlinePlayers} / ${goal.targetPlayers}\n-# ${enoughPlayers ? '✅ Player target reached, the timer is running' : `Need **${plural(missing, 'more player')}** to start the timer`}`
+    : `### 👥 Online now · — / ${goal.targetPlayers}\n-# Waiting for the live tab-list count`;
+
+  const timerLine = goal.dayQualified ? '✅ Today is complete'
+    : enoughPlayers ? '🟢 Timer is counting'
+      : goal.secondsToday > 0 ? '⏸ Paused, resumes when the target is reached' : '⏸ Starts when the player target is reached';
+  const bar = goal.secondsToday > 0 ? `\n${progressBar(goal.secondsToday, goal.requiredSeconds, 10, goal.dayQualified ? '🟩' : '🟨')}` : '';
+  const today = `### ⏱ Today · ${formatDuration(goal.secondsToday)} / ${formatDuration(goal.requiredSeconds)}${bar}\n-# ${timerLine}`;
+
+  const dots = streakDots(goal.weekHistory);
+  const streak = `### 🔥 Streak · ${goal.streak} / 7 days\n${weeklyDone ? '✅ Weekly goal complete!' : dots ? `${dots}\n-# Complete the timer 7 days in a row` : '-# Complete the timer 7 days in a row'}`;
+
+  const step = goal.heatmap?.bucketHours || 2;
+  const bucket = Number.isInteger(goal.localHour) ? Math.floor(goal.localHour / step) : null;
+  const lastWeekValue = Number.isInteger(goal.localWeekday) && bucket != null ? goal.heatmap?.cells?.[goal.localWeekday]?.[bucket] ?? null : null;
+  const facts = [
+    lastWeekValue != null ? `Last week at this time: ~${plural(Math.round(lastWeekValue), 'player')}` : null,
+    goal.today?.average != null ? `Today: avg ${goal.today.average.toFixed(1)} · peak ${goal.today.peak}` : 'Today: no players counted yet',
+    goal.resetAt ? `🕛 Day resets <t:${goal.resetAt}:R>` : null,
+  ].filter(Boolean).join(' · ');
+
+  const children = [td(header), divider(2), td(`${online}\n${today}\n${streak}\n-# ${facts}`)];
+
+  const heat = heatmapLines(goal.heatmap, goal.targetPlayers, goal.resetAt ? goal.resetAt - 86400 : null, goal.localWeekday, goal.timezone);
+  if (heat) children.push(divider(2), td(`### 📊 When players are online this week\n${heat.join('\n')}`));
+
+  children.push(
+    divider(1),
+    td(`-# ❓ The timer pauses (it does not reset) if the count drops below the target. Missing a full day resets the streak.\n-# Tracker runs 24/7 · Timezone: ${goal.timezone}`),
+  );
+
+  return { components: [{ type: 17, accent_color: goalColor(goal), components: children }], flags: V2_FLAG, allowedMentions: { parse: [] } };
+}
+
+/** Owner-only controls: the Set button sits right next to the explanation. */
+function buildGoalControlsComponents(goal) {
+  return {
+    components: [{
+      type: 17,
+      accent_color: 0x5865f2,
+      components: [
+        {
+          type: 9,
+          components: [td(`## ⚙️ ${CONTROLS_TITLE}\nSet how many players must be on the Minecraft tab list at the same time, the daily time needed, and the prize.`)],
+          accessory: { type: 2, style: 1, custom_id: 'activegoal:set', label: 'Set Active Goal', emoji: { name: '✏️' } },
+        },
+        divider(1),
+        td([
+          `**🎯 Current goal** · ${goal.targetPlayers} players for ${Math.round(goal.requiredSeconds / 60)} minutes a day, 7 days in a row`,
+          `**🎁 Current prize** · ${goal.prize || 'No prize set'}`,
+          `**🌐 Timezone** · ${goal.timezone}`,
+        ].join('\n')),
+        gap(1),
+        td('-# The timer only counts while the tab-list count meets the target. Setting a new goal resets the current streak. The prize is shown to players; staff hand it out manually.'),
+      ],
+    }],
+    flags: V2_FLAG,
+    allowedMentions: { parse: [] },
+  };
+}
+
+/** Posted in announcements when a 7-day streak is finished. */
+function buildGoalCompletedComponents(progress, durationText) {
+  const weeks = Math.floor(progress.streak / 7);
+  return {
+    components: [{
+      type: 17,
+      accent_color: 0xf2c14e,
+      components: [
+        td('-# 🏆 KIND SMP\n# 🎉 Weekly Player Goal Completed!'),
+        td(`The community reached **${progress.targetPlayers} players online for ${durationText} a day** for **${progress.streak} days in a row**!${weeks > 1 ? ` That's **${weeks} weekly streaks**.` : ''}`),
+        divider(1),
+        td(`## 🎁 ${progress.prize || 'The owner has not chosen a prize yet.'}`),
+        gap(1),
+        td(`-# Completed ${progress.day} · ${progress.timezone} · Staff will arrange the prize`),
+      ],
+    }],
+    flags: V2_FLAG,
+    allowedMentions: { parse: [] },
+  };
+}
+
+module.exports = {
+  buildActiveGoalPanel, buildHeatmap, formatDuration, progressBar, COLORS,
+  buildActiveGoalComponents, buildGoalControlsComponents, buildGoalCompletedComponents, GOAL_HEADER, CONTROLS_TITLE,
+};

@@ -6,6 +6,8 @@ import { quotaDay, channelTarget } from './youtube.js';
 import { createNotifications } from './notifications.js';
 import { isOwnedApplicationPanel } from './applicationPanelPolicy.js';
 import { createHash } from 'node:crypto';
+import componentsV2 from '../../../src/componentsV2.js';
+import { buildApplicationPanelComponents, buildWhitelistCheckComponents } from './panelPresentation.js';
 
 const ephemeral = MessageFlags.Ephemeral;
 const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
@@ -52,6 +54,9 @@ function applicationAnswers(i, edition) {
   return data;
 }
 function applicationPanelBody(c) {
+  return componentsV2.enabled() ? buildApplicationPanelComponents(c) : applicationPanelText(c);
+}
+function applicationPanelText(c) {
   return {
     content: [
       '## Welcome to Kind SMP',
@@ -255,7 +260,7 @@ export function createDiscord(store, c, yt, sharedClient = null) {
           const role = await guild.roles.fetch(roleId);
           if (!role || role.managed || me.roles.highest.comparePositionTo(role) <= 0 || !me.permissions.has(PermissionFlagsBits.ManageRoles)) throw new Error('Move the bot role above SMP Member and YouTuber, and give it Manage Roles.');
         }
-        const checkBody = {content:'**Whitelist check (staff)**\nClick below and type a Bedrock or Java username, or a Discord user ID, to see if they were whitelisted.',components:[row(button('wlcheck','Check a player'))]};
+        const checkBody = componentsV2.enabled() ? buildWhitelistCheckComponents() : {content:'**Whitelist check (staff)**\nClick below and type a Bedrock or Java username, or a Discord user ID, to see if they were whitelisted.',components:[row(button('wlcheck','Check a player'))]};
         let checkId = store.get('whitelistCheckPanel');
         try { if (!checkId) throw 0; const ch = await client.channels.fetch(c.log); const m = await ch.messages.fetch(checkId); await m.edit(checkBody); } catch { checkId = (await send(c.log, checkBody)).id; store.set('whitelistCheckPanel', checkId); }
         const body = applicationPanelBody(c);
@@ -466,8 +471,10 @@ export function createDiscord(store, c, yt, sharedClient = null) {
         try {
           const ch = await client.channels.fetch(c.log);
           const msg = await ch.messages.fetch(app.log_id);
-          const embeds = msg.embeds.map(e => EmbedBuilder.from(e).setFields(e.fields.map(f => f.name.startsWith('YouTube') ? {...f,name:'YouTube channel (optional)'} : f)));
-          await msg.edit({embeds,components:[],content:applicationOutcome(app),allowedMentions:{parse:[]}});
+          await msg.edit(componentsV2.reuseBody(msg, {components:[],content:applicationOutcome(app),allowedMentions:{parse:[]}}, {
+            mapEmbed: (builder, e) => builder.setFields(e.fields.map(f => f.name.startsWith('YouTube') ? {...f,name:'YouTube channel (optional)'} : f)),
+            mapText: t => t.replace(/\*\*YouTube[^*\n]*\*\*/g, '**YouTube channel (optional)**'),
+          }));
         } catch (error) {
           if (!uneditableMessageCodes.has(String(error.code))) throw error;
           if (String(error.code) === '50005' || String(error.code) === '10008') {

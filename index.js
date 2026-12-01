@@ -1,5 +1,8 @@
 require('dotenv').config();
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
+// Every embed the bot sends is posted as a Components V2 layout (see src/componentsV2.js).
+// Set KIND_BOSS_COMPONENTS_V2=off to go back to classic embeds for new messages.
+require('./src/componentsV2').install();
 
 if (!process.env.DISCORD_TOKEN) throw new Error('DISCORD_TOKEN is required');
 

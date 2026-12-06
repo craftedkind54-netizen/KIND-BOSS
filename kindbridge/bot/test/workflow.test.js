@@ -254,8 +254,9 @@ test('New account cannot claim another accepted member UUID',t=>{
   const other=submit(s,'other',input({username:'OtherAccount'}),0); decide(s,other,'staff',true);
   let job=s.lease(); const otherUuid='22345678-1234-1234-1234-123456789012'; s.ack(job.id,job.lease,true,{uuid:otherUuid});
   const replacement=submit(s,'u',input({username:'NewAccount'}),0); decide(s,replacement,'staff',true); job=s.lease();
-  assert.throws(()=>s.ack(job.id,job.lease,true,{uuid:otherUuid}),/already assigned/);
-  assert.equal(s.one("SELECT username FROM applications WHERE user_id='u' AND state='ready'").username,'KindPlayer');
+  assert.equal(s.ack(job.id,job.lease,true,{uuid:otherUuid}),true);
+  const closed=s.one('SELECT state,lease,error FROM jobs WHERE id=?',job.id);
+  assert.equal(closed.state,'failed'); assert.equal(closed.lease,null); assert.match(closed.error,/already assigned/);  assert.equal(s.one("SELECT username FROM applications WHERE user_id='u' AND state='ready'").username,'KindPlayer');
 });
 test('Account reapplication migration and pending replacement survive restart',()=>{
   const dir=mkdtempSync(join(tmpdir(),'kind-reapply-')),path=join(dir,'db');

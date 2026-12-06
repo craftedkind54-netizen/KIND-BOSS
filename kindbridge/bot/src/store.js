@@ -93,13 +93,17 @@ export class Store {
       this.run('UPDATE jobs SET state=?,result=?,error=?,until=? WHERE id=?', success ? 'done' : terminal ? 'failed' : 'queued', JSON.stringify(result), errorText, now + Math.min(retryLimit, 15000 * 2 ** Math.min(r.attempts, 8)), id);
       if (success && r.kind === 'whitelist') {
         const payload = JSON.parse(r.payload);
-        if (!/^[0-9a-f-]{36}$/i.test(result.uuid || '')) throw new Error('Missing resolved player UUID');
+        // A finished job that can't be recorded used to throw, which rolled the ack back and left the job leased,
+        // so the server re-ran it every 3 minutes forever ("Railway HTTP 400"). Close it as failed instead;
+        // /health lists it with this reason so staff can sort it out.
+        const stop = reason => { this.run("UPDATE jobs SET state='failed',lease=NULL,error=? WHERE id=?", reason, id); return true; };
+        if (!/^[0-9a-f-]{36}$/i.test(result.uuid || '')) return stop('Missing resolved player UUID');
         // Staff "whitelist again" on an already accepted member: the server re-added them; nothing else changes.
         if (payload.redo) { this.set('whitelistRedo:' + payload.applicationId, {uuid: result.uuid, at: now}); return true; }
         const existing = this.one("SELECT id FROM applications WHERE uuid=? AND id<>? AND state IN ('approved','ready')", result.uuid, payload.applicationId);
-        if (existing) throw new Error('This Minecraft account is already assigned to another member');
+        if (existing) return stop('This Minecraft account is already assigned to another member');
         const app = this.one("SELECT * FROM applications WHERE id=? AND state='approved'", payload.applicationId);
-        if (!app) throw new Error('Application is no longer awaiting whitelisting');
+        if (!app) return stop('Application is no longer awaiting whitelisting');
         const creator = this.one('SELECT * FROM creators WHERE user_id=?', app.user_id);
         this.run("UPDATE applications SET state='superseded',notification_done=0 WHERE user_id=? AND state='ready'", app.user_id);
         this.run("UPDATE applications SET state='ready',uuid=?,notification_done=0 WHERE id=? AND state='approved'", result.uuid, payload.applicationId);

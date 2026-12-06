@@ -635,6 +635,26 @@ app.post(['/api/v1/strikes/action','/api/v1/strikes/propose'],async(req,res)=>{
     res.status(202).json({ok:true,pending:true,proposalId,username:proposal.username,discordUserId:discordUserIdForPlayer(proposal.player_uuid),action:proposal.action,amount:proposal.amount,message:'Sent to the owner for approval; the strike total is unchanged until approval.'});
   } catch(e) { res.status(400).json({error:e.message}); }
 });
+// KindCore's chat filter: strikes apply immediately (no owner approval), as decided by the owners.
+// Only adds, only 1 (swear) or 2 (slur) per message, and the caller's actionId makes retries safe.
+app.post('/api/v1/strikes/auto',async(req,res)=>{
+  try {
+    const {actionId,playerUuid,username,amount,reason}=req.body||{};
+    if(typeof actionId!=='string'||!/^chat-filter:[A-Za-z0-9-]{8,80}$/.test(actionId))return res.status(400).json({error:'actionId must look like chat-filter:<id>'});
+    if(amount!==1&&amount!==2)return res.status(400).json({error:'Chat filter strikes must be 1 or 2'});
+    if(typeof playerUuid!=='string'||!/^[0-9a-f-]{36}$/i.test(playerUuid))return res.status(400).json({error:'Invalid player UUID'});
+    if(typeof username!=='string'||!/^[A-Za-z0-9_.]{1,32}$/.test(username))return res.status(400).json({error:'Invalid username'});
+    const cleanReason=String(reason||'Chat filter').slice(0,200);
+    const already=getProcessed.get(actionId);
+    const result=applyActionTx({actionId,playerUuid,username,action:'add',amount,reason:cleanReason,source:'chat-filter',staffIdentity:'KindCore chat filter'});
+    const enriched={...result,punishment:punishmentFor(result.newTotal)};
+    if(!already){
+      await syncActiveEntry(playerUuid).catch(console.error);
+      await publishApprovedStrikeNotice({username,action:'add',reason:cleanReason},enriched).catch(error=>console.error('Could not publish chat filter strike notice:',error));
+    }
+    res.json(enriched);
+  } catch(e) { res.status(400).json({error:e.message}); }
+});
 app.listen(PORT,'0.0.0.0',()=>console.log(`KIND BOSS Strikes API listening on ${PORT}`));
 
 function managementEmbed(){return new EmbedBuilder().setTitle('KIND SMP Strike Management').setDescription('General Staff and Senior Staff can propose strike additions or removals and view the active-strike list. Changes take effect only after the Owner approves them. Minecraft and Discord use the same Railway database.');}

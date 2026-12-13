@@ -21,6 +21,7 @@ const {
   StringSelectMenuBuilder, ChannelType, PermissionFlagsBits
 } = require('discord.js');
 const { ANTICHEAT_CHANNEL_ID, antiCheatMessage, handbookStrikes } = require('./antiCheatLog');
+const { createSeasonReset, registerSeasonReset } = require('./seasonReset');
 
 // This is a standalone strike module/bot entry point. If your existing index.js already
 // creates a Discord Client, merge the marked STRIKE SYSTEM sections into that file and
@@ -197,6 +198,16 @@ async function publishProposal(id) {
  const message=await channel.send({embeds:[proposalEmbed(p)],components:proposalRows(id),allowedMentions:{parse:[]}});
  db.prepare('UPDATE pending_strike_proposals SET message_id=? WHERE proposal_id=? AND status=\'pending\'').run(message.id,id);
 }
+// Season 2 clean-up panel (Owner / Co-Owner), posted once in the private strike approvals channel.
+registerSeasonReset({
+  client, db, isOwner: i => owner(i), activePlayers,
+  getChannel: async () => strikeApprovalChannelId ? client.channels.fetch(strikeApprovalChannelId).catch(() => null) : null,
+  reset: createSeasonReset({
+    db, getGuild: () => client.guilds.fetch(GUILD_ID), activePlayers, applyAction: applyActionTx, syncActiveEntry,
+    categoryId: process.env.TEAM_CATEGORY_ID || '', cutoff: Date.parse('2026-12-13T02:23:00Z'), discord: { ChannelType },
+  }),
+  ui: { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, Events },
+});
 function approveProposal(id, owner) {
  return db.transaction(() => {
   const p=db.prepare(`SELECT * FROM pending_strike_proposals WHERE proposal_id=?`).get(id);

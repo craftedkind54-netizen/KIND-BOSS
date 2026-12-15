@@ -22,6 +22,7 @@ const {
 } = require('discord.js');
 const { ANTICHEAT_CHANNEL_ID, antiCheatMessage, handbookStrikes } = require('./antiCheatLog');
 const { createSeasonReset, registerSeasonReset } = require('./seasonReset');
+const { revertChatFilterStrikes, postRevertReport } = require('./chatFilterRevert');
 
 // This is a standalone strike module/bot entry point. If your existing index.js already
 // creates a Discord Client, merge the marked STRIKE SYSTEM sections into that file and
@@ -160,6 +161,12 @@ const applyActionTx = db.transaction(input => {
   setProcessed.run(input.actionId,JSON.stringify(result),now); return result;
 });
 
+// Once: takes back the strikes the removed Minecraft chat filter gave. All or nothing, so a crash can't leave it half done.
+try {
+ const reverted=db.transaction(()=>revertChatFilterStrikes({db,applyAction:applyActionTx,punishmentFor}))();
+ if(reverted)console.log(`Chat filter strikes reverted for ${reverted.players.length} player(s).`);
+} catch(error) { console.error('Could not revert chat filter strikes; trying again at the next start:',error); }
+
 function createProposal(input) {
  if (!['add','remove'].includes(input.action)) throw new Error('Invalid action');
  if (!validAmount(input.amount)) throw new Error('Amount must be a whole number from 1 to 1000000');
@@ -230,7 +237,7 @@ function denyProposal(id, owner) {
 function latestFor(uuid){return db.prepare(`SELECT * FROM strike_actions WHERE player_uuid=? ORDER BY id DESC LIMIT 1`).get(uuid);}
 function withDiscordLink(player){return {...player,discordUserId:discordUserIdForPlayer(player.uuid)};}
 function activePlayers(){return db.prepare(`SELECT p.uuid,p.username,s.total FROM strike_totals s JOIN players p ON p.uuid=s.player_uuid WHERE s.total>0 ORDER BY s.total DESC,p.username COLLATE NOCASE`).all().map(withDiscordLink);}
-function latestAppealableStrike(uuid){return db.prepare(`SELECT a.* FROM strike_actions a WHERE a.player_uuid=? AND a.action='add' AND a.applied_amount>0
+function latestAppealableStrike(uuid){return db.prepare(`SELECT a.* FROM strike_actions a WHERE a.player_uuid=? AND a.action='add' AND a.applied_amount>0 AND a.source<>'chat-filter'
  AND NOT EXISTS(SELECT 1 FROM strike_appeals ap WHERE ap.strike_action_id=a.id AND ap.status='approved') ORDER BY a.id DESC LIMIT 1`).get(uuid);}
 function activeEmbed(p){
  const a=latestFor(p.uuid); const discordUserId=discordUserIdForPlayer(p.uuid); const e=new EmbedBuilder().setTitle(`⚠️ ${p.username}`).setDescription(`**Minecraft username:** ${p.username}\n**Discord account:** ${discordUserId ? `<@${discordUserId}>` : 'No approved application link found'}\n**Current strikes:** ${p.total}`).setTimestamp(a?new Date(a.created_at):new Date());
@@ -510,7 +517,7 @@ app.get('/api/v1/strikes/actions',(req,res)=>{
   const after=Number(req.query.after||0), requestedLimit=Number(req.query.limit||50);
   if(!Number.isSafeInteger(after)||after<0)return res.status(400).json({error:'after must be a non-negative action cursor'});
   if(!Number.isSafeInteger(requestedLimit)||requestedLimit<1||requestedLimit>100)return res.status(400).json({error:'limit must be a whole number from 1 to 100'});
-  const actions=db.prepare(`SELECT id,action_id AS actionId,player_uuid AS playerUuid,username_at_time AS username,action,applied_amount AS amount,previous_total AS previousTotal,new_total AS newTotal,reason,source,staff_identity AS staffIdentity,created_at AS createdAt FROM strike_actions WHERE id>? ORDER BY id ASC LIMIT ?`).all(after,requestedLimit)
+  const actions=db.prepare(`SELECT id,action_id AS actionId,player_uuid AS playerUuid,username_at_time AS username,action,applied_amount AS amount,previous_total AS previousTotal,new_total AS newTotal,reason,source,staff_identity AS staffIdentity,created_at AS createdAt FROM strike_actions WHERE id>? AND source<>'chat-filter' ORDER BY id ASC LIMIT ?`).all(after,requestedLimit)
     .map(action=>({...action,discordUserId:discordUserIdForPlayer(action.playerUuid),punishment:action.action==='add'?punishmentFor(action.newTotal):null}));
   const latestActionId=db.prepare(`SELECT COALESCE(MAX(id),0) AS id FROM strike_actions`).get().id;
   res.json({actions,nextCursor:actions.length?actions.at(-1).id:after,latestActionId,hasMore:actions.length===requestedLimit});
@@ -646,26 +653,6 @@ app.post(['/api/v1/strikes/action','/api/v1/strikes/propose'],async(req,res)=>{
     res.status(202).json({ok:true,pending:true,proposalId,username:proposal.username,discordUserId:discordUserIdForPlayer(proposal.player_uuid),action:proposal.action,amount:proposal.amount,message:'Sent to the owner for approval; the strike total is unchanged until approval.'});
   } catch(e) { res.status(400).json({error:e.message}); }
 });
-// KindCore's chat filter: strikes apply immediately (no owner approval), as decided by the owners.
-// Only adds, only 1 (swear) or 2 (slur) per message, and the caller's actionId makes retries safe.
-app.post('/api/v1/strikes/auto',async(req,res)=>{
-  try {
-    const {actionId,playerUuid,username,amount,reason}=req.body||{};
-    if(typeof actionId!=='string'||!/^chat-filter:[A-Za-z0-9-]{8,80}$/.test(actionId))return res.status(400).json({error:'actionId must look like chat-filter:<id>'});
-    if(amount!==1&&amount!==2)return res.status(400).json({error:'Chat filter strikes must be 1 or 2'});
-    if(typeof playerUuid!=='string'||!/^[0-9a-f-]{36}$/i.test(playerUuid))return res.status(400).json({error:'Invalid player UUID'});
-    if(typeof username!=='string'||!/^[A-Za-z0-9_.]{1,32}$/.test(username))return res.status(400).json({error:'Invalid username'});
-    const cleanReason=String(reason||'Chat filter').slice(0,200);
-    const already=getProcessed.get(actionId);
-    const result=applyActionTx({actionId,playerUuid,username,action:'add',amount,reason:cleanReason,source:'chat-filter',staffIdentity:'KindCore chat filter'});
-    const enriched={...result,punishment:punishmentFor(result.newTotal)};
-    if(!already){
-      await syncActiveEntry(playerUuid).catch(console.error);
-      await publishApprovedStrikeNotice({username,action:'add',reason:cleanReason},enriched).catch(error=>console.error('Could not publish chat filter strike notice:',error));
-    }
-    res.json(enriched);
-  } catch(e) { res.status(400).json({error:e.message}); }
-});
 app.listen(PORT,'0.0.0.0',()=>console.log(`KIND BOSS Strikes API listening on ${PORT}`));
 
 function managementEmbed(){return new EmbedBuilder().setTitle('KIND SMP Strike Management').setDescription('General Staff and Senior Staff can propose strike additions or removals and view the active-strike list. Changes take effect only after the Owner approves them. Minecraft and Discord use the same Railway database.');}
@@ -795,6 +782,8 @@ client.once(Events.ClientReady, async () => {
   catch (error) { console.error('Owner-only strike approval channel setup failed:', error.message); }
   await ensurePanel();
   await syncAll();
+  try { await postRevertReport({ db, getChannel: async () => strikeApprovalChannelId ? client.channels.fetch(strikeApprovalChannelId) : null }); }
+  catch (error) { console.error('Chat filter revert report could not be posted:', error.message); }
   await refreshPendingProposalPosts();
   await refreshPendingAppealPosts();
   retryProposalPosts();

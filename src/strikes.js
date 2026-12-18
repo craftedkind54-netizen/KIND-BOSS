@@ -3,7 +3,9 @@ const express = require('express');
 const Database = require('better-sqlite3');
 const crypto = require('crypto');
 const path = require('node:path');
-const { createApplicationDiscordLookup } = require('./playerDiscordLinks');
+const { createApplicationDiscordLookup, createDiscordMinecraftLookup } = require('./playerDiscordLinks');
+const { createPlaytimeQuota } = require('./playtimeQuota');
+const { createServerPolls } = require('./serverPolls');
 const { messageTitles, messageText, reuseBody, hasCustomId, enabled: componentsV2Enabled } = require('./componentsV2');
 const { buildManagementComponents, buildActiveStrikeComponents } = require('./strikePresentation');
 const { punishmentFor, projectedTotal } = require('./strikePolicy');
@@ -126,6 +128,10 @@ const normalizeName = n => n.trim().toLowerCase();
 const validAmount = n => Number.isSafeInteger(n) && n > 0 && n <= 1000000;
 const client = global.__KIND_BOSS_CLIENT;
 const discordUserIdForPlayer = createApplicationDiscordLookup({ databasePath: KIND_BRIDGE_DB_PATH, databasePaths: KIND_BRIDGE_DB_PATHS, DatabaseClass: Database });
+// Server polls: 5 hours last week (Mon-Sun, Hawaii time) unlocks requesting and voting this week.
+const playtime = createPlaytimeQuota(db, { timezone: process.env.POLL_QUOTA_TIMEZONE || 'Pacific/Honolulu', requiredSeconds: Number(process.env.POLL_QUOTA_HOURS || 5) * 3600 });
+const minecraftAccountsFor = createDiscordMinecraftLookup({ databasePath: KIND_BRIDGE_DB_PATH, databasePaths: KIND_BRIDGE_DB_PATHS, DatabaseClass: Database });
+global.__KIND_SERVER_POLLS = createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, accountsFor: minecraftAccountsFor, durationHours: Number(process.env.SERVER_POLL_HOURS || 72) });
 const teamSync = createTeamSync({
   db,
   getGuild: () => client.guilds.fetch(GUILD_ID),
@@ -585,6 +591,15 @@ app.post('/api/v1/minecraft/event', async (req,res) => {
     }
     const allowedTypes = new Set(['server_online','server_offline','join','leave','advancement','death','staff_command','active_sample']);
     if (!allowedTypes.has(type)) return res.status(400).json({error:'Unsupported event type'});
+    // Playtime for the server poll quota. Recorded before the feed post so a
+    // missing feed channel never loses a join or leave.
+    try {
+      if (type === 'join' && uuid) playtime.recordJoin(uuid);
+      else if (type === 'leave' && uuid) playtime.recordLeave(uuid);
+      else if (type === 'server_offline') playtime.serverOffline();
+      else if (type === 'server_online') playtime.serverOnline();
+      else if (type === 'active_sample') playtime.heartbeat();
+    } catch (e) { console.error('Playtime record error:', e); }
 
     if(type==='active_sample'){
       const online=Number(req.body?.onlinePlayers);

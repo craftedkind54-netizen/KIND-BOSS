@@ -11,11 +11,18 @@ const {
   MessageFlags, Events, LabelBuilder, FileUploadBuilder,
 } = require('discord.js');
 const { buildSupportFormsPanelComponents } = require('./ticketPresentation');
+const { parsePollOptions, requestRows: serverPollRequestRows } = require('./serverPolls');
+// Set up in strikes.js, which owns the playtime data. Loaded after this file.
+const pollDenial = userId => {
+  const polls = global.__KIND_SERVER_POLLS;
+  if (!polls) return '❌ Poll requests are not available right now. Please try again in a minute.';
+  return polls.requestDenial(userId);
+};
 
 const TYPES = {
   complaint: { label: 'Make a Complaint', emoji: '📝', channel: 'complaints', title: '📝 Complaint', color: 0xe67e22, blurb: 'Tell staff about a problem on the server.' },
   report: { label: 'Report a Player', emoji: '🚨', channel: 'player-reports', title: '🚨 Player Report', color: 0xe74c3c, blurb: 'Report a player or Discord user who broke the rules.' },
-  poll: { label: 'Request a Server Poll', emoji: '📊', channel: 'poll-requests', title: '📊 Server Poll Request', color: 0x9b59b6, blurb: 'Suggest a poll for the whole server to vote on.' },
+  poll: { label: 'Request a Server Poll', emoji: '📊', channel: 'poll-requests', title: '📊 Server Poll Request', color: 0x9b59b6, blurb: 'Suggest a poll for the whole server. Needs 5 hours of playtime last week.' },
   question: { label: 'Ask Staff a Question', emoji: '❓', channel: 'staff-questions', title: '❓ Staff Question', color: 0x3498db, blurb: 'Ask staff anything in private.' },
 };
 const LEADER_CHANNEL = 'staff-complaints';
@@ -169,7 +176,7 @@ module.exports = function setupSupportForms(d) {
   }
   function submissionEmbed(type, user, target, values) {
     const t = TYPES[type];
-    const handler = type === 'poll' ? '🔒 Owner/Co-Owner' : target === 'lead' ? '🔒 Owner/Co-Owner only (about a staff member)' : target === 'any' ? 'Any staff member' : `<@${target}> (requested)`;
+    const handler = type === 'poll' ? '🔒 Owner (Approve or Deny)' : target === 'lead' ? '🔒 Owner/Co-Owner only (about a staff member)' : target === 'any' ? 'Any staff member' : `<@${target}> (requested)`;
     const embed = new EmbedBuilder().setTitle(t.title).setColor(t.color)
       .setDescription(`**From:** <@${user.id}> (${user.username})\n**Handled by:** ${handler}\n**Status:** 🕒 Waiting for staff`)
       .setFooter({ text: `sf|type=${type}|user=${user.id}|target=${target}` })
@@ -201,7 +208,15 @@ module.exports = function setupSupportForms(d) {
   // ---------- interactions ----------
   async function handle(i) {
     const id = i.customId;
-    if (id.startsWith('sf:new:')) { const type = id.split(':')[2]; if (!TYPES[type]) return; if (type === 'poll') return i.showModal(modalFor('poll', 'any')); return chooseStaffStep(i, type); }
+    if (id.startsWith('sf:new:')) {
+      const type = id.split(':')[2]; if (!TYPES[type]) return;
+      if (type === 'poll') {
+        const denial = pollDenial(i.user.id);
+        if (denial) return eph(i, denial);
+        return i.showModal(modalFor('poll', 'any'));
+      }
+      return chooseStaffStep(i, type);
+    }
     if (id.startsWith('sf:choose:')) { const type = id.split(':')[2]; if (!TYPES[type]) return; return staffListStep(i, type); }
     if (id.startsWith('sf:pick:') && i.isStringSelectMenu()) return i.showModal(modalFor(id.split(':')[2], i.values[0]));
     if (id.startsWith('sf:any:')) return i.showModal(modalFor(id.split(':')[2], 'any'));
@@ -213,6 +228,14 @@ module.exports = function setupSupportForms(d) {
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const textFields = FIELDS[type].filter(f => f[2] !== 'File');
       const values = Object.fromEntries(textFields.map(([fid]) => [fid, i.fields.getTextInputValue(fid) || '']));
+      if (type === 'poll') {
+        // Checked again: the week may have changed while the form was open.
+        const denial = pollDenial(i.user.id);
+        if (denial) return i.editReply(denial);
+        const parsed = parsePollOptions(values.options);
+        if (parsed.error) return i.editReply(`❌ ${parsed.error}\nPress **Request a Server Poll** again to fix it.`);
+        values.options = parsed.options.join('\n');
+      }
       const uploads = FIELDS[type].filter(f => f[2] === 'File')
         .flatMap(([fid]) => [...(i.fields.getUploadedFiles(fid)?.values() || [])]);
       const channel = await ensureChannel(i.guild, target === 'lead' ? LEADER_CHANNEL : TYPES[type].channel, target === 'lead');
@@ -222,7 +245,7 @@ module.exports = function setupSupportForms(d) {
       const payload = {
         content: specific ? `<@${target}>, a player requested you for this.` : undefined,
         embeds: [embed],
-        components: queueRows(),
+        components: type === 'poll' ? serverPollRequestRows() : queueRows(),
         allowedMentions: { users: specific ? [target] : [] },
         // Stays a classic embed: parseMeta/withStatus read the footer and status line back.
         componentsV2: false,
@@ -237,6 +260,7 @@ module.exports = function setupSupportForms(d) {
         embed.spliceFields(-1, 1, { name: '📎 Uploaded files (links, may expire)', value: uploads.map(a => `[${a.name}](${a.url})`).join('\n').slice(0, 1024) });
         await channel.send(payload);
       }
+      if (type === 'poll') return i.editReply('✅ Your poll request was sent to the Owner. You will get a DM when it is approved or denied.');
       return i.editReply({ content: `✅ Your ${{ complaint: 'complaint', report: 'report', poll: 'poll request', question: 'question' }[type]} was sent to staff${uploads.length ? ` with ${uploads.length} file(s)` : ''}. You will get a private ticket when ${specific ? `<@${target}>` : 'a staff member'} picks it up.${tooBig ? '\n⚠️ Your files were too big to copy, so please upload them again in your ticket.' : ''}` });
     }
 

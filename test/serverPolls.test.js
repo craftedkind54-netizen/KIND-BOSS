@@ -161,3 +161,21 @@ test('history import rebuilds last week once, without double counting live track
   pt.heartbeat(clock.t);
   assert.equal(pt.quota([OTHER]).thisWeekSeconds, 3600);
 });
+
+test('AFK time does not count; back from AFK starts counting again', () => {
+  const clock = { t: MON_LAST };
+  const { pt } = setup(clock);
+  pt.recordJoin(UUID, MON_LAST + H);
+  pt.recordAfkStart(UUID, MON_LAST + 2 * H);   // 1h active
+  pt.recordAfkEnd(UUID, MON_LAST + 5 * H);     // 3h AFK, not counted
+  pt.recordLeave(UUID, MON_LAST + 6 * H);      // 1h active
+  // A late "back from AFK" after leaving must not start a session.
+  pt.recordAfkStart(UUID, MON_LAST + 6 * H);
+  pt.recordAfkEnd(UUID, MON_LAST + 7 * H);
+  // Going AFK and leaving while AFK: the leave changes nothing more.
+  pt.recordJoin(UUID, MON_LAST + 10 * H);
+  pt.recordAfkStart(UUID, MON_LAST + 11 * H);  // 1h active
+  pt.recordLeave(UUID, MON_LAST + 15 * H);
+  pt.recordAfkEnd(UUID, MON_LAST + 15 * H);    // late, ignored
+  assert.equal(pt.secondsBetween([UUID], MON_LAST, MON_THIS, MON_THIS), 3 * 3600);
+});

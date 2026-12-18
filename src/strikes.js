@@ -619,8 +619,16 @@ app.post('/api/v1/minecraft/event', async (req,res) => {
       run.then(summary => console.log(`Team sync: ${JSON.stringify(summary)}`)).catch(() => {});
       return res.status(202).json({ ok: true, queued: true });
     }
-    const allowedTypes = new Set(['server_online','server_offline','join','leave','advancement','death','staff_command','active_sample']);
+    const allowedTypes = new Set(['server_online','server_offline','join','leave','advancement','death','staff_command','active_sample','afk_start','afk_end']);
     if (!allowedTypes.has(type)) return res.status(400).json({error:'Unsupported event type'});
+    // AFK (from the KindAfkReport plugin): AFK time does not count as playtime.
+    // These are not posted to the activity feed.
+    if (type === 'afk_start' || type === 'afk_end') {
+      if (!uuid) return res.status(400).json({error:'uuid required'});
+      try { type === 'afk_start' ? playtime.recordAfkStart(uuid) : playtime.recordAfkEnd(uuid); }
+      catch (e) { console.error('Playtime AFK record error:', e); }
+      return res.json({ok:true});
+    }
     // Playtime for the server poll quota. Recorded before the feed post so a
     // missing feed channel never loses a join or leave.
     try {

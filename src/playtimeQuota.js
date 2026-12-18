@@ -83,7 +83,69 @@ function createPlaytimeQuota(db, { timezone = DEFAULTS.timezone, requiredSeconds
     return { lastWeekSeconds, thisWeekSeconds, requiredSeconds, met: lastWeekSeconds >= requiredSeconds, lastWeekStart, thisWeekStart, nextWeekStart, timezone };
   }
 
-  return { recordJoin, recordLeave, serverOffline, serverOnline, heartbeat, weekBounds, secondsBetween, quota, requiredSeconds, timezone };
+  // One-time import of history (e.g. the Minecraft feed channel) from before live
+  // tracking started. events: [{ type: 'join'|'leave'|'online'|'offline', uuid, at }].
+  // Sessions that began before live tracking are added with their real end, even
+  // if the leave came later: live tracking had no open session to close for them.
+  // A session still open now is added as open, so the next live leave closes it.
+  const importHistory = db.transaction(events => {
+    if (q.getState.get('history_imported')) return { imported: 0, skipped: true };
+    const firstLive = db.prepare('SELECT MIN(joined_at) AS t FROM playtime_sessions').get().t;
+    const cutoff = firstLive ?? now();
+    const open = new Map(), sessions = [];
+    const closeAllAt = at => { for (const [uuid, joined] of open) sessions.push([uuid, joined, at]); open.clear(); };
+    for (const e of [...events].sort((a, b) => a.at - b.at)) {
+      const uuid = normalizeUuid(e.uuid);
+      if (e.type === 'online' || e.type === 'offline') closeAllAt(e.at);
+      else if (e.type === 'join' && uuid) {
+        if (open.has(uuid)) sessions.push([uuid, open.get(uuid), e.at]);
+        open.set(uuid, e.at);
+      } else if (e.type === 'leave' && uuid && open.has(uuid)) {
+        sessions.push([uuid, open.get(uuid), e.at]);
+        open.delete(uuid);
+      }
+    }
+    for (const [uuid, joined] of open) sessions.push([uuid, joined, null]);
+    const insertClosed = db.prepare('INSERT INTO playtime_sessions(uuid,joined_at,left_at) VALUES(?,?,?)');
+    const insertOpen = db.prepare('INSERT OR IGNORE INTO playtime_sessions(uuid,joined_at) VALUES(?,?)');
+    let imported = 0;
+    for (const [uuid, joined, left] of sessions) {
+      if (joined >= cutoff) continue; // live tracking already has these
+      if (left === null) imported += insertOpen.run(uuid, joined).changes;
+      else if (left > joined) imported += insertClosed.run(uuid, joined, left).changes;
+    }
+    q.setState.run('history_imported', now());
+    return { imported, skipped: false, cutoff };
+  });
+  const historyImported = () => !!q.getState.get('history_imported');
+
+  return { recordJoin, recordLeave, serverOffline, serverOnline, heartbeat, weekBounds, secondsBetween, quota, importHistory, historyImported, requiredSeconds, timezone };
+}
+
+// Reads a Minecraft feed post (classic embed or Components V2) back into an event.
+// msg: { createdTimestamp, embeds: [{ description, thumbnail: { url } }], components: [API JSON] }
+function feedEventFromMessage(msg) {
+  const texts = [], images = [];
+  for (const e of msg.embeds || []) {
+    if (e.description) texts.push(e.description);
+    if (e.title) texts.push(e.title);
+    if (e.thumbnail?.url) images.push(e.thumbnail.url);
+  }
+  const walk = c => {
+    if (!c || typeof c !== 'object') return;
+    if (typeof c.content === 'string') texts.push(c.content);
+    if (c.media?.url) images.push(c.media.url);
+    for (const child of [...(c.components || []), ...(c.items || []), c.accessory].filter(Boolean)) walk(child);
+  };
+  (msg.components || []).forEach(walk);
+  const text = texts.join('\n');
+  const at = msg.createdTimestamp;
+  if (/KIND SMP is online/i.test(text)) return { type: 'online', at };
+  if (/KIND SMP is offline/i.test(text)) return { type: 'offline', at };
+  const type = /joined the game/.test(text) ? 'join' : /left the game/.test(text) ? 'leave' : null;
+  if (!type) return null;
+  const uuid = images.map(url => (url.match(/mc-heads\.net\/avatar\/([0-9a-f]{32}|[0-9a-f-]{36})/i) || [])[1]).find(Boolean);
+  return uuid ? { type, uuid, at } : null;
 }
 
 function formatHours(seconds) {
@@ -92,4 +154,4 @@ function formatHours(seconds) {
   return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
 }
 
-module.exports = { createPlaytimeQuota, formatHours, normalizeUuid, DEFAULTS };
+module.exports = { createPlaytimeQuota, feedEventFromMessage, formatHours, normalizeUuid, DEFAULTS };

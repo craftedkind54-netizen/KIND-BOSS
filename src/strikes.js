@@ -161,7 +161,7 @@ async function backfillPlaytimeFromFeed() {
   console.log(`Playtime backfill: ${scanned} feed posts read, ${events.length} join/leave/online/offline events, ${result.imported} sessions imported.`);
 }
 client.once(Events.ClientReady, () => backfillPlaytimeFromFeed().catch(e => console.error('Playtime backfill failed:', e)));
-global.__KIND_SERVER_POLLS = createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, accountsFor: minecraftAccountsFor, durationHours: Number(process.env.SERVER_POLL_HOURS || 72) });
+global.__KIND_SERVER_POLLS = createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, pollsChannelId: process.env.SERVER_POLLS_CHANNEL_ID || process.env.POLLS_CHANNEL_ID || '1555840657434615928', playtime, accountsFor: minecraftAccountsFor, durationHours: Number(process.env.SERVER_POLL_HOURS || 72) });
 const teamSync = createTeamSync({
   db,
   getGuild: () => client.guilds.fetch(GUILD_ID),

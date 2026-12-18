@@ -4,15 +4,13 @@
 //    linked Minecraft account and 5 hours of playtime last week (Mon-Sun, Hawaii time).
 // 2. The request lands in the owner-only poll queue with Approve / Deny.
 //    Only the Owner (Owner role or the Discord server owner) can press them.
-// 3. Approve posts the poll in the server-polls channel. Everyone can see it;
+// 3. Approve posts the poll in the existing polls channel (POLLS_CHANNEL_ID). Everyone can see it;
 //    only players who hit last week's quota can vote. Votes are counted by the bot.
 const {
-  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionsBitField, MessageFlags, Events,
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, Events,
 } = require('discord.js');
 const { formatHours } = require('./playtimeQuota');
 
-const POLL_CHANNEL_BASE = 'server-polls';
-const POLL_CHANNEL_NAME = `🗳️・${POLL_CHANNEL_BASE}`;
 const MAX_OPTIONS = 10;
 const OPTION_MAX_LENGTH = 80; // Discord button label limit
 const QUESTION_FIELD = 'Poll question';
@@ -95,7 +93,7 @@ function requestRows() {
     new ButtonBuilder().setCustomId('sp:deny').setLabel('Deny').setEmoji('✖️').setStyle(ButtonStyle.Danger))];
 }
 
-function createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, accountsFor, durationHours = 72, now = () => Date.now() }) {
+function createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, pollsChannelId, playtime, accountsFor, durationHours = 72, now = () => Date.now() }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS server_polls (
       id INTEGER PRIMARY KEY AUTOINCREMENT, question TEXT NOT NULL, options TEXT NOT NULL,
@@ -130,24 +128,11 @@ function createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, acco
   }
   const requestDenial = userId => quotaDenial(eligibility(userId), 'request a server poll');
 
-  async function ensurePollChannel(guild) {
-    if (process.env.SERVER_POLLS_CHANNEL_ID) {
-      const byId = await guild.channels.fetch(process.env.SERVER_POLLS_CHANNEL_ID).catch(() => null);
-      if (byId) return byId;
-    }
-    let channel = guild.channels.cache.find(c => c.type === ChannelType.GuildText && c.name.replace(/^[^a-z0-9]+/, '') === POLL_CHANNEL_BASE);
-    if (channel) return channel;
-    const F = PermissionsBitField.Flags;
-    channel = await guild.channels.create({
-      name: POLL_CHANNEL_NAME, type: ChannelType.GuildText,
-      topic: 'Server-wide polls. Everyone can see them. Players with 5 hours last week (Mon-Sun, Hawaii time) can vote with the buttons.',
-      permissionOverwrites: [
-        { id: guild.roles.everyone.id, type: 0, allow: [F.ViewChannel, F.ReadMessageHistory], deny: [F.SendMessages, F.AddReactions, F.CreatePublicThreads, F.CreatePrivateThreads, F.SendMessagesInThreads] },
-        { id: client.user.id, type: 1, allow: [F.ViewChannel, F.ReadMessageHistory, F.SendMessages, F.EmbedLinks] },
-      ],
-      reason: 'Server polls channel',
-    });
-    console.log(`✅ Created #${POLL_CHANNEL_NAME}`);
+  // Polls go in the server's existing polls channel (the same one announcements use).
+  // The bot never creates a channel for them.
+  async function pollChannel(guild) {
+    const channel = await guild.channels.fetch(pollsChannelId).catch(() => null);
+    if (!channel?.isTextBased()) throw new Error(`Polls channel ${pollsChannelId} could not be found`);
     return channel;
   }
 
@@ -179,7 +164,7 @@ function createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, acco
     const created = now();
     const id = q.insert.run(question.slice(0, 300), JSON.stringify(parsed.options), requesterId, i.user.id, i.message.id, created, created + durationHours * 3600000).lastInsertRowid;
     const poll = load(id);
-    const channel = await ensurePollChannel(i.guild);
+    const channel = await pollChannel(i.guild);
     const posted = await channel.send({ embeds: [pollEmbed(poll, tally(poll.options, []))], components: pollRows(poll), allowedMentions: { parse: [] }, componentsV2: false });
     q.setMessage.run(channel.id, posted.id, id);
     await i.message.edit({ embeds: [withStatus(i.message, `✅ Approved by <@${i.user.id}>. Poll posted: ${posted.url}`)], components: [], componentsV2: false });
@@ -243,10 +228,6 @@ function createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, acco
       const content = '❌ Something went wrong with that poll. Please try again.';
       try { await (i.deferred || i.replied ? i.editReply(content) : i.reply({ content, flags: MessageFlags.Ephemeral })); } catch {}
     }
-  });
-  client.once(Events.ClientReady, async () => {
-    try { const guild = await client.guilds.fetch(GUILD_ID); await guild.channels.fetch(); await ensurePollChannel(guild); }
-    catch (err) { console.error('Server polls channel setup error:', err); }
   });
   const timer = setInterval(() => closeDuePolls().catch(() => {}), 60000);
   timer.unref?.();

@@ -35,23 +35,44 @@ function createPlaytimeQuota(db, { timezone = DEFAULTS.timezone, requiredSeconds
   };
   const lastHeartbeat = () => q.getState.get('last_heartbeat')?.value || null;
 
+  // AFK: going AFK ends the session, coming back starts a new one. The afk:<uuid>
+  // flag makes sure "back from AFK" only reopens a session that AFK closed, so a
+  // late afk_end after a leave can never start a session for someone offline.
+  const afkKey = id => `afk:${id}`;
+  const clearAfk = db.prepare('DELETE FROM playtime_state WHERE key=?');
+  const clearAllAfk = db.prepare("DELETE FROM playtime_state WHERE key LIKE 'afk:%'");
+
   const recordJoin = db.transaction((uuid, at = now()) => {
     const id = normalizeUuid(uuid); if (!id) return;
     q.closeOne.run(at, id); // a second join without a leave ends the first session
     q.open.run(id, at);
+    clearAfk.run(afkKey(id));
     q.setState.run('last_heartbeat', at);
   });
-  function recordLeave(uuid, at = now()) {
+  const recordLeave = db.transaction((uuid, at = now()) => {
     const id = normalizeUuid(uuid); if (!id) return;
     q.closeOne.run(at, id);
-  }
-  function serverOffline(at = now()) { q.closeAll.run(at); }
-  function serverOnline(at = now()) {
+    clearAfk.run(afkKey(id));
+  });
+  const recordAfkStart = db.transaction((uuid, at = now()) => {
+    const id = normalizeUuid(uuid); if (!id) return;
+    if (q.closeOne.run(at, id).changes) q.setState.run(afkKey(id), at);
+  });
+  const recordAfkEnd = db.transaction((uuid, at = now()) => {
+    const id = normalizeUuid(uuid); if (!id) return;
+    if (!q.getState.get(afkKey(id))) return;
+    clearAfk.run(afkKey(id));
+    q.closeOne.run(at, id);
+    q.open.run(id, at);
+  });
+  const serverOffline = db.transaction((at = now()) => { q.closeAll.run(at); clearAllAfk.run(); });
+  const serverOnline = db.transaction((at = now()) => {
     // Nobody is online right after a start, so anything still open is from before it.
     const hb = lastHeartbeat();
     q.closeAll.run(hb !== null ? Math.min(at, hb + HEARTBEAT_GRACE_MS) : at);
+    clearAllAfk.run();
     q.setState.run('last_heartbeat', at);
-  }
+  });
   function heartbeat(at = now()) {
     q.setState.run('last_heartbeat', at);
   }
@@ -119,7 +140,7 @@ function createPlaytimeQuota(db, { timezone = DEFAULTS.timezone, requiredSeconds
   });
   const historyImported = () => !!q.getState.get('history_imported');
 
-  return { recordJoin, recordLeave, serverOffline, serverOnline, heartbeat, weekBounds, secondsBetween, quota, importHistory, historyImported, requiredSeconds, timezone };
+  return { recordJoin, recordLeave, recordAfkStart, recordAfkEnd, serverOffline, serverOnline, heartbeat, weekBounds, secondsBetween, quota, importHistory, historyImported, requiredSeconds, timezone };
 }
 
 // Reads a Minecraft feed post (classic embed or Components V2) back into an event.

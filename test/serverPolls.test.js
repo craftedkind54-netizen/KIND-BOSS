@@ -124,3 +124,40 @@ test('vote counts and buttons', () => {
   assert.equal(rows[2].components[0].custom_id, 'sp:hours');
   assert.deepEqual(pollRows(poll, { closed: true }), []);
 });
+
+const { feedEventFromMessage } = require('../src/playtimeQuota');
+
+test('reads join/leave from classic and Components V2 feed posts', () => {
+  const head = `https://mc-heads.net/avatar/${UUID.replace(/-/g, '')}/64`;
+  assert.deepEqual(feedEventFromMessage({ createdTimestamp: 5, embeds: [{ description: '**👋 Kind joined the game**', thumbnail: { url: head } }] }),
+    { type: 'join', uuid: UUID.replace(/-/g, ''), at: 5 });
+  const v2 = { createdTimestamp: 9, embeds: [], components: [{ type: 17, components: [{ type: 9, components: [{ type: 10, content: '**👋 Kind left the game**' }], accessory: { type: 11, media: { url: head } } }] }] };
+  assert.equal(feedEventFromMessage(v2).type, 'leave');
+  assert.equal(feedEventFromMessage({ createdTimestamp: 1, components: [{ type: 17, components: [{ type: 10, content: '**🔴 KIND SMP is offline**' }] }] }).type, 'offline');
+  assert.equal(feedEventFromMessage({ createdTimestamp: 1, embeds: [{ description: '🏆 Kind has made the advancement [x]', thumbnail: { url: head } }] }), null);
+});
+
+test('history import rebuilds last week once, without double counting live tracking', () => {
+  const clock = { t: MON_THIS + 2 * H };
+  const { pt } = setup(clock);
+  const OTHER = 'ffff0000ffff0000ffff0000ffff0000';
+  // Live tracking started this week: OTHER joined live.
+  pt.recordJoin(OTHER, MON_THIS + H);
+  const r = pt.importHistory([
+    { type: 'join', uuid: UUID, at: MON_LAST + H },
+    { type: 'leave', uuid: UUID, at: MON_LAST + 4 * H },        // 3h
+    { type: 'join', uuid: UUID, at: MON_LAST + 50 * H },
+    { type: 'offline', at: MON_LAST + 52 * H },                  // 2h, closed by offline
+    { type: 'join', uuid: UUID, at: MON_THIS - H },               // still online at cutoff: open
+    { type: 'join', uuid: OTHER, at: MON_THIS + H },              // after cutoff: live has it
+  ]);
+  assert.equal(r.imported, 3);
+  assert.equal(pt.importHistory([{ type: 'join', uuid: UUID, at: MON_LAST }]).skipped, true);
+  pt.recordLeave(UUID, MON_THIS + H); // live leave closes the imported open session
+  const q = pt.quota([UUID]);
+  assert.equal(q.lastWeekSeconds, 6 * 3600);
+  assert.equal(q.met, true);
+  assert.equal(q.thisWeekSeconds, 3600);
+  pt.heartbeat(clock.t);
+  assert.equal(pt.quota([OTHER]).thisWeekSeconds, 3600);
+});

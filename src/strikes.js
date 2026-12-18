@@ -4,7 +4,7 @@ const Database = require('better-sqlite3');
 const crypto = require('crypto');
 const path = require('node:path');
 const { createApplicationDiscordLookup, createDiscordMinecraftLookup } = require('./playerDiscordLinks');
-const { createPlaytimeQuota } = require('./playtimeQuota');
+const { createPlaytimeQuota, feedEventFromMessage } = require('./playtimeQuota');
 const { createServerPolls } = require('./serverPolls');
 const { messageTitles, messageText, reuseBody, hasCustomId, enabled: componentsV2Enabled } = require('./componentsV2');
 const { buildManagementComponents, buildActiveStrikeComponents } = require('./strikePresentation');
@@ -131,6 +131,36 @@ const discordUserIdForPlayer = createApplicationDiscordLookup({ databasePath: KI
 // Server polls: 5 hours last week (Mon-Sun, Hawaii time) unlocks requesting and voting this week.
 const playtime = createPlaytimeQuota(db, { timezone: process.env.POLL_QUOTA_TIMEZONE || 'Pacific/Honolulu', requiredSeconds: Number(process.env.POLL_QUOTA_HOURS || 5) * 3600 });
 const minecraftAccountsFor = createDiscordMinecraftLookup({ databasePath: KIND_BRIDGE_DB_PATH, databasePaths: KIND_BRIDGE_DB_PATHS, DatabaseClass: Database });
+// Once: rebuild last week's playtime from the join/leave posts in the Minecraft feed,
+// so the quota works right away instead of starting everyone at zero.
+async function backfillPlaytimeFromFeed() {
+  if (playtime.historyImported()) return;
+  const channel = await client.channels.fetch(MINECRAFT_FEED_CHANNEL_ID).catch(() => null);
+  if (!channel?.isTextBased()) return console.error('Playtime backfill: Minecraft feed channel unavailable');
+  const since = playtime.weekBounds().lastWeekStart - 24 * 3600000; // a day early, to catch sessions already running on Monday
+  const events = [];
+  let before, pages = 0, scanned = 0;
+  while (pages++ < 500) {
+    const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+    if (!batch.size) break;
+    for (const m of batch.values()) {
+      scanned++;
+      if (m.author?.id !== client.user.id || m.createdTimestamp < since) continue;
+      const e = feedEventFromMessage({
+        createdTimestamp: m.createdTimestamp,
+        embeds: m.embeds.map(x => (typeof x.toJSON === 'function' ? x.toJSON() : x.data || x)),
+        components: m.components.map(x => (typeof x.toJSON === 'function' ? x.toJSON() : x)),
+      });
+      if (e) events.push(e);
+    }
+    const oldest = batch.last();
+    before = oldest.id;
+    if (oldest.createdTimestamp < since) break;
+  }
+  const result = playtime.importHistory(events);
+  console.log(`Playtime backfill: ${scanned} feed posts read, ${events.length} join/leave/online/offline events, ${result.imported} sessions imported.`);
+}
+client.once(Events.ClientReady, () => backfillPlaytimeFromFeed().catch(e => console.error('Playtime backfill failed:', e)));
 global.__KIND_SERVER_POLLS = createServerPolls({ db, client, GUILD_ID, OWNER_ROLE_ID, playtime, accountsFor: minecraftAccountsFor, durationHours: Number(process.env.SERVER_POLL_HOURS || 72) });
 const teamSync = createTeamSync({
   db,

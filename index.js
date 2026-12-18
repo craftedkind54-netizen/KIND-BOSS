@@ -28,6 +28,7 @@ require('./src/strikes');
 require('./src/venting');
 require('./src/staffApplications');
 require('./src/intros');
+require('./src/oplock');
 
 let stopBridge;
 async function shutdown() {

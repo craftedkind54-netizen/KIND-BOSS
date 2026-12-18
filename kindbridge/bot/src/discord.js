@@ -242,6 +242,7 @@ export function createDiscord(store, c, yt, sharedClient = null) {
   const userLocks = new Set();
   client.on('interactionCreate', async i => {
     if (!i.isChatInputCommand() && !i.isButton() && !i.isModalSubmit()) return;
+    if (typeof i.customId === 'string' && i.customId.startsWith('oplock:')) return; // OpLock DM buttons (src/oplock.js)
     const reply = content => i.deferred || i.replied ? i.editReply({ content, components: [] }) : i.reply({ content, flags: ephemeral });
     const replyWithStatus = content => i.deferred || i.replied ? i.editReply({ content, components: [statusButton()] }) : i.reply({ content, components: [statusButton()], flags: ephemeral });
     if (i.guildId !== c.guild) return reply('Use this in the Kind SMP Discord server.');

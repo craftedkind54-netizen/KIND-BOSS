@@ -29,6 +29,7 @@ require('./src/venting');
 require('./src/staffApplications');
 require('./src/intros');
 require('./src/oplock');
+require('./src/patchNotes').register(client);
 
 let stopBridge;
 async function shutdown() {

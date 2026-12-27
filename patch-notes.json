@@ -1,0 +1,12 @@
+{
+    "entries":  [
+                    {
+                        "id":  "intro",
+                        "text":  "# 📜 Welcome to patch notes\nThis channel is where every Kind SMP update gets posted: new features, changes, fixes and things we\u0027ve removed, as soon as they\u0027re live.\n\nOnly Nillacrisp and KindCrafted can talk here, and KIND BOSS posts the notes."
+                    },
+                    {
+                        "id":  "2026-12-27-so-far",
+                        "text":  "# 📜 Kind SMP Patch Notes (Nov 10 – Dec 27)\n\n## 🆕 Builder ranks\n• **Helper Builder:** 3 claims, up to 200×200\n• **Builder:** 5 claims, up to 500×500\n• **Assistant Head \u0026 Head Builder:** 20 claims, up to 1000×1000\n\n## 🌍 Season 2\n• Fresh world on Minecraft 26.3\n• `/shop` to spend kill levels, `/market` to sell to players\n• `/duel`, `/godfight` boss event, `/homes` menu\n• `/ffc` family friendly chat\n• Name colors: `/namecolor` or rename at an anvil\n• ❄️ Christmas snow\n\n## ⚔️ PvP \u0026 safety\n• Graves keep your items when you die\n• Combat log: leave mid-fight and you die\n• Can\u0027t run into spawn while combat tagged\n• No bounties on teammates\n• Invisible killers stay hidden in death messages\n\n## 🏠 Claims \u0026 spawn\n• `/claims` menu + particle borders\n• Visitors\u0027 blocks vanish after 30s\n• Fight mobs and throw pearls in spawn\n\n## 🔧 Fixes\n• Big lag fixes\n• Dupes and claim exploits patched\n• Item stacking, minigames, creative world and more\n\n## ❌ Removed\n• God Armor, Nether Storm, Dragonheart Mace\n• Chat filter strikes\n• Owner 65-stacks"
+                    }
+                ]
+}

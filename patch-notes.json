@@ -19,6 +19,10 @@
                     {
                         "id":  "2026-12-30-end-shop",
                         "text":  "# 📜 Kind SMP Update\n## 🌌 New End tab in `/shop`\n• End stone and end stone bricks, purpur, end rods, chorus and dragon's breath\n• Shulker boxes for 15 kill levels\n## 🪽 Elytra\n• Now in Gear for 250 kill levels\n## Shulker shells\n• No longer sold in the shop. You can still sell them to it"
+                    },
+                    {
+                        "id":  "2026-12-31-end-border",
+                        "text":  "# 📜 Kind SMP Update\n## 🌌 Bigger End\n• The End border is bigger: you can now go 5,000 blocks in every direction from 0 0 (it was 2,500)"
                     }
                 ]
 }
